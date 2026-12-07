@@ -1,0 +1,784 @@
+import * as THREE from "three";
+import { EffectComposer } from "three/examples/jsm/postprocessing/EffectComposer.js";
+import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js";
+import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
+import { UnrealBloomPass } from "three/examples/jsm/postprocessing/UnrealBloomPass.js";
+import {
+  BUILD_PIECES,
+  BuildingSystem,
+  BuildPieceType,
+} from "../building/BuildingSystem";
+import { GrassSystem } from "../foliage/GrassSystem";
+import { TreeAndPropSystem } from "../foliage/TreeAndPropSystem";
+import { PhysicsWorld } from "../physics/PhysicsWorld";
+import { PlayerAvatar } from "../player/PlayerAvatar";
+import { SkyConfig, SkySystem } from "../sky/SkySystem";
+import { clamp } from "../terrain/noise";
+import { TerrainSystem } from "../terrain/TerrainSystem";
+import {
+  EAST_LAKE_CENTER,
+  getTerrainHeight,
+  WATER_LEVEL,
+} from "../terrain/worldData";
+import { loadAllGameTextures } from "../textures/loadTextures";
+import { VehicleSystem } from "../vehicle/VehicleSystem";
+import { WaterSystem } from "../water/WaterSystem";
+
+export interface HudSnapshot {
+  fps: number;
+  altitude: number;
+  speed: number;
+  isSwimming: boolean;
+  isWading: boolean;
+  cameraMode: "third" | "first";
+  biomeName: string;
+  pointerLocked: boolean;
+  isPlaying: boolean;
+  // Construction & harvesting state
+  buildMode: boolean;
+  selectedPieceIndex: number;
+  selectedPieceType: BuildPieceType;
+  woodCount: number;
+  creativeInfinite: boolean;
+  snapEnabled: boolean;
+  yawDeg: number;
+  tiltDeg: number;
+  scale: number;
+  builtCount: number;
+  targetingTree: boolean;
+  targetingBuiltPiece: boolean;
+  actionToast: string | null;
+  // Vehicle driving state
+  inVehicle: boolean;
+  nearVehicle: boolean;
+  vehicleSpeedKmh: number;
+  headlightsOn: boolean;
+}
+
+export class GameEngine {
+  private container: HTMLElement;
+  private renderer: THREE.WebGLRenderer;
+  private scene: THREE.Scene;
+  private camera: THREE.PerspectiveCamera;
+  private composer: EffectComposer;
+  private bloomPass: UnrealBloomPass;
+
+  private skySystem!: SkySystem;
+  private terrainSystem!: TerrainSystem;
+  private waterSystem!: WaterSystem;
+  private treeSystem!: TreeAndPropSystem;
+  private grassSystem!: GrassSystem;
+  private physics!: PhysicsWorld;
+  private building!: BuildingSystem;
+  private vehicle!: VehicleSystem;
+  private avatar!: PlayerAvatar;
+
+  private dustPoints!: THREE.Points;
+
+  private rafId = 0;
+  private clock = new THREE.Clock();
+  private elapsed = 0;
+  private disposed = false;
+
+  // Input & camera state
+  private keys = new Set<string>();
+  private yaw = 0;
+  private pitch = -0.06;
+  private cameraMode: "third" | "first" = "third";
+  private pointerLocked = false;
+  private isPlaying = false;
+  private isDragging = false;
+  private dragDist = 0;
+  private dragButton = 0;
+  private lastPointerX = 0;
+  private lastPointerY = 0;
+
+  // HUD throttling & notifications
+  private onHudUpdate: (hud: HudSnapshot) => void;
+  private fpsFrames = 0;
+  private fpsAccum = 0;
+  private currentFps = 60;
+  private hudTimer = 0;
+  private actionToast: string | null = null;
+  private toastTimer = 0;
+  private targetingTree = false;
+  private targetingBuiltPiece = false;
+  private nearVehicle = false;
+  private chaseCamOffsetYaw = 0;
+
+  constructor(container: HTMLElement, onHudUpdate: (hud: HudSnapshot) => void) {
+    this.container = container;
+    this.onHudUpdate = onHudUpdate;
+
+    const width = container.clientWidth || window.innerWidth;
+    const height = container.clientHeight || window.innerHeight;
+
+    this.renderer = new THREE.WebGLRenderer({
+      antialias: true,
+      powerPreference: "high-performance",
+    });
+    this.renderer.setSize(width, height);
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 0.62;
+    container.appendChild(this.renderer.domElement);
+
+    this.scene = new THREE.Scene();
+    this.camera = new THREE.PerspectiveCamera(62, width / height, 0.15, 4500);
+
+    this.composer = new EffectComposer(this.renderer);
+    this.composer.addPass(new RenderPass(this.scene, this.camera));
+
+    this.bloomPass = new UnrealBloomPass(
+      new THREE.Vector2(width, height),
+      0.035,
+      0.2,
+      3.8
+    );
+    this.composer.addPass(this.bloomPass);
+    this.composer.addPass(new OutputPass());
+  }
+
+  public async start(): Promise<void> {
+    const textures = await loadAllGameTextures(this.renderer);
+    if (this.disposed) return;
+
+    this.skySystem = new SkySystem(this.scene, this.renderer);
+    this.terrainSystem = new TerrainSystem(textures);
+    this.scene.add(this.terrainSystem.mesh);
+
+    this.treeSystem = new TreeAndPropSystem(this.scene, textures);
+    this.waterSystem = new WaterSystem(
+      this.scene,
+      textures,
+      this.skySystem.sunDirection,
+      this.terrainSystem.terrainDataTexture
+    );
+    this.grassSystem = new GrassSystem(
+      this.scene,
+      this.terrainSystem.terrainDataTexture
+    );
+
+    this.physics = new PhysicsWorld(this.scene, textures);
+    await this.physics.init(
+      this.terrainSystem.heightGrid,
+      this.treeSystem.staticColliders
+    );
+    if (this.disposed) return;
+
+    this.building = new BuildingSystem(this.scene, this.physics, textures);
+    this.building.loadFromStorage();
+    this.vehicle = new VehicleSystem(this.scene, this.physics);
+
+    this.avatar = new PlayerAvatar(this.scene);
+    this.createAmbientPollen();
+    this.bindEvents();
+
+    this.clock.start();
+    this.loop();
+  }
+
+  private createAmbientPollen(): void {
+    const count = 420;
+    const positions = new Float32Array(count * 3);
+    for (let i = 0; i < count; i++) {
+      const x = (Math.random() - 0.5) * 520;
+      const z = (Math.random() - 0.5) * 520;
+      const y = getTerrainHeight(x, z) + 0.8 + Math.random() * 6.5;
+      positions[i * 3 + 0] = x;
+      positions[i * 3 + 1] = y;
+      positions[i * 3 + 2] = z;
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+    const mat = new THREE.PointsMaterial({
+      color: 0xfff6d6,
+      size: 0.14,
+      transparent: true,
+      opacity: 0.45,
+      depthWrite: false,
+    });
+    this.dustPoints = new THREE.Points(geo, mat);
+    this.scene.add(this.dustPoints);
+  }
+
+  private showToast(msg: string): void {
+    this.actionToast = msg;
+    this.toastTimer = 2.6;
+  }
+
+  public setSunConfig(config: SkyConfig): void {
+    if (!this.skySystem) return;
+    this.skySystem.updateSun(this.scene, config);
+  }
+
+  public selectBuildPiece(index: number): void {
+    if (!this.building) return;
+    this.building.selectPiece(index);
+    this.pushHudSnapshot();
+  }
+
+  public toggleBuildMode(): void {
+    if (!this.building) return;
+    this.building.toggleBuildMode();
+    this.showToast(
+      this.building.buildMode ? "Modo Construcción activado" : "Modo Exploración / Hacha"
+    );
+    this.pushHudSnapshot();
+  }
+
+  public toggleSnap(): void {
+    if (!this.building) return;
+    this.building.snapEnabled = !this.building.snapEnabled;
+    this.showToast(
+      this.building.snapEnabled
+        ? "Ajuste a cuadrícula activado"
+        : "Construcción libre tipo Unity activada"
+    );
+    this.pushHudSnapshot();
+  }
+
+  public toggleCreativeInfinite(): void {
+    if (!this.building) return;
+    this.building.creativeInfinite = !this.building.creativeInfinite;
+    this.showToast(
+      this.building.creativeInfinite
+        ? "Madera infinita activada"
+        : "Modo supervivencia (tala árboles para madera)"
+    );
+    this.pushHudSnapshot();
+  }
+
+  public rotateBuildYaw(deg = 15): void {
+    if (!this.building) return;
+    this.building.rotateYaw(deg);
+    this.pushHudSnapshot();
+  }
+
+  public cycleBuildTilt(): void {
+    if (!this.building) return;
+    this.building.cycleTilt();
+    this.pushHudSnapshot();
+  }
+
+  public adjustBuildScale(delta: number): void {
+    if (!this.building) return;
+    this.building.adjustScale(delta);
+    this.pushHudSnapshot();
+  }
+
+  public clearAllBuilds(): void {
+    if (!this.building) return;
+    this.building.clearAllBuilds();
+    this.showToast("Construcciones eliminadas");
+    this.pushHudSnapshot();
+  }
+
+  public toggleCameraMode(): void {
+    this.cameraMode = this.cameraMode === "third" ? "first" : "third";
+  }
+
+  public enterPlayMode(): void {
+    this.isPlaying = true;
+    this.pushHudSnapshot();
+    try {
+      const res = this.renderer.domElement.requestPointerLock?.() as unknown;
+      if (res && typeof (res as Promise<void>).catch === "function") {
+        (res as Promise<void>).catch(() => {
+          // Drag-to-look fallback remains active
+        });
+      }
+    } catch {
+      // Fallback gracefully
+    }
+  }
+
+  public exitPlayMode(): void {
+    this.isPlaying = false;
+    this.isDragging = false;
+    if (document.pointerLockElement === this.renderer.domElement) {
+      document.exitPointerLock?.();
+    }
+    this.pushHudSnapshot();
+  }
+
+  private chopTargetedTree(): boolean {
+    if (!this.physics || !this.treeSystem || !this.building) return false;
+    const origin = this.camera.position.clone();
+    const dir = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion);
+    const hit = this.physics.castRayWithNormal(origin, dir, 9.5);
+    if (!hit) return false;
+
+    const treeEntry = this.physics.treeColliders.get(hit.colliderHandle);
+    if (!treeEntry) return false;
+
+    const res = this.treeSystem.damageTree(treeEntry.kind, treeEntry.index);
+    if (res.woodGained > 0) {
+      this.building.woodCount += res.woodGained;
+      this.building.spawnWoodChips(hit.point, res.felled ? 16 : 7);
+      if (res.felled) {
+        this.physics.removeTreeCollider(hit.colliderHandle);
+        this.showToast(`+${res.woodGained} Madera — ¡Árbol talado!`);
+      } else {
+        this.showToast(`+${res.woodGained} Madera (golpea otra vez para talar)`);
+      }
+      this.pushHudSnapshot();
+      return true;
+    }
+    return false;
+  }
+
+  private performPrimaryAction(): void {
+    if (!this.isPlaying || !this.building || this.vehicle?.isOccupied) return;
+    if (this.building.buildMode) {
+      const ok = this.building.placeCurrentPiece();
+      if (!ok) {
+        this.showToast("Madera insuficiente — tala árboles (F) o activa ∞ (B)");
+      }
+      this.pushHudSnapshot();
+    } else {
+      this.chopTargetedTree();
+    }
+  }
+
+  private performSecondaryAction(): void {
+    if (!this.isPlaying || !this.building || this.vehicle?.isOccupied) return;
+    if (this.building.removeTargetedPiece(this.camera)) {
+      this.showToast("Pieza retirada");
+      this.pushHudSnapshot();
+    }
+  }
+
+  public toggleVehicle(): void {
+    if (!this.vehicle || !this.physics) return;
+    if (this.vehicle.isOccupied) {
+      this.vehicle.isOccupied = false;
+      const exitPos = this.vehicle.getExitWorldPosition();
+      this.physics.teleportPlayer(exitPos);
+      this.physics.setPlayerColliderEnabled(true);
+      this.camera.fov = 62;
+      this.camera.updateProjectionMatrix();
+      this.showToast("Bajaste del todoterreno");
+    } else if (this.nearVehicle) {
+      this.vehicle.isOccupied = true;
+      this.physics.setPlayerColliderEnabled(false);
+      if (this.building.buildMode) this.building.toggleBuildMode();
+      this.chaseCamOffsetYaw = 0;
+      this.showToast("Conduciendo Todoterreno 4x4 (H para bajar)");
+    }
+    this.pushHudSnapshot();
+  }
+
+  private onKeyDown = (e: KeyboardEvent) => {
+    this.keys.add(e.code);
+
+    if (e.code === "KeyH" && this.isPlaying) {
+      this.toggleVehicle();
+      return;
+    }
+
+    if (this.vehicle?.isOccupied) {
+      if (e.code === "KeyV") {
+        this.toggleCameraMode();
+      } else if (e.code === "KeyL") {
+        const on = this.vehicle.toggleHeadlights();
+        this.showToast(on ? "Luces encendidas" : "Luces apagadas");
+      } else if (e.code === "KeyR") {
+        this.vehicle.uprightVehicle();
+        this.showToast("Vehículo enderezado");
+      } else if (e.code === "KeyP" || e.code === "Escape") {
+        if (this.isPlaying && !this.pointerLocked) {
+          this.exitPlayMode();
+        }
+      }
+      return;
+    }
+
+    if (e.code.startsWith("Digit")) {
+      const num = Number(e.code.replace("Digit", ""));
+      if (num >= 1 && num <= BUILD_PIECES.length) {
+        this.selectBuildPiece(num - 1);
+      }
+      return;
+    }
+
+    if (e.code === "KeyV") {
+      this.toggleCameraMode();
+    } else if (e.code === "KeyQ") {
+      this.toggleBuildMode();
+    } else if (e.code === "KeyR") {
+      this.rotateBuildYaw(e.shiftKey ? 45 : this.building.snapEnabled ? 90 : 15);
+    } else if (e.code === "KeyT") {
+      this.cycleBuildTilt();
+    } else if (e.code === "KeyG") {
+      this.toggleSnap();
+    } else if (e.code === "KeyB") {
+      this.toggleCreativeInfinite();
+    } else if (e.code === "BracketLeft" || e.code === "Minus") {
+      this.adjustBuildScale(-0.1);
+    } else if (e.code === "BracketRight" || e.code === "Equal") {
+      this.adjustBuildScale(0.1);
+    } else if (e.code === "KeyF" && this.isPlaying) {
+      if (!this.chopTargetedTree()) {
+        this.showToast("Acércate y apunta al tronco de un árbol para talarlo");
+      }
+    } else if (e.code === "KeyX" && this.isPlaying) {
+      this.performSecondaryAction();
+    } else if (e.code === "KeyP" || e.code === "Escape") {
+      if (this.isPlaying && !this.pointerLocked) {
+        this.exitPlayMode();
+      }
+    } else if (e.code === "KeyE" && this.isPlaying) {
+      const dir = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion);
+      const origin =
+        this.cameraMode === "first"
+          ? this.camera.position.clone()
+          : this.physics.playerPos.clone().add(new THREE.Vector3(0, 0.75, 0));
+      this.physics.throwStone(origin, dir);
+    }
+  };
+
+  private onKeyUp = (e: KeyboardEvent) => {
+    this.keys.delete(e.code);
+  };
+
+  private onMouseDown = (e: MouseEvent) => {
+    if (!this.isPlaying) return;
+    if (this.pointerLocked) {
+      if (e.button === 0) this.performPrimaryAction();
+      else if (e.button === 2) this.performSecondaryAction();
+      return;
+    }
+    if (e.target === this.renderer.domElement) {
+      this.isDragging = true;
+      this.dragDist = 0;
+      this.dragButton = e.button;
+      this.lastPointerX = e.clientX;
+      this.lastPointerY = e.clientY;
+    }
+  };
+
+  private onMouseUp = () => {
+    if (this.isDragging && !this.pointerLocked && this.dragDist < 6) {
+      if (this.dragButton === 0) this.performPrimaryAction();
+      else if (this.dragButton === 2) this.performSecondaryAction();
+    }
+    this.isDragging = false;
+  };
+
+  private onContextMenu = (e: MouseEvent) => {
+    if (this.isPlaying) e.preventDefault();
+  };
+
+  private onMouseMove = (e: MouseEvent) => {
+    const sensitivity = 0.0022;
+    let dx = 0;
+    let dy = 0;
+    if (this.pointerLocked) {
+      dx = e.movementX;
+      dy = e.movementY;
+    } else if (this.isPlaying && this.isDragging) {
+      dx = (e.clientX - this.lastPointerX) * 1.4;
+      dy = (e.clientY - this.lastPointerY) * 1.4;
+      this.dragDist += Math.hypot(e.clientX - this.lastPointerX, e.clientY - this.lastPointerY);
+      this.lastPointerX = e.clientX;
+      this.lastPointerY = e.clientY;
+    } else {
+      return;
+    }
+
+    if (this.vehicle?.isOccupied) {
+      this.chaseCamOffsetYaw -= dx * sensitivity;
+      this.pitch = clamp(this.pitch - dy * sensitivity, -0.75, 0.35);
+    } else {
+      this.yaw -= dx * sensitivity;
+      this.pitch = clamp(this.pitch - dy * sensitivity, -1.28, 1.15);
+    }
+  };
+
+  private onPointerLockChange = () => {
+    this.pointerLocked = document.pointerLockElement === this.renderer.domElement;
+    if (!this.pointerLocked && this.isPlaying) {
+      this.isPlaying = false;
+    }
+    this.pushHudSnapshot();
+  };
+
+  private onResize = () => {
+    if (!this.container) return;
+    const w = this.container.clientWidth || window.innerWidth;
+    const h = this.container.clientHeight || window.innerHeight;
+    this.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix();
+    this.renderer.setSize(w, h);
+    this.composer.setSize(w, h);
+    this.bloomPass.setSize(w, h);
+  };
+
+  private bindEvents(): void {
+    window.addEventListener("keydown", this.onKeyDown);
+    window.addEventListener("keyup", this.onKeyUp);
+    window.addEventListener("mousedown", this.onMouseDown);
+    window.addEventListener("mouseup", this.onMouseUp);
+    window.addEventListener("contextmenu", this.onContextMenu);
+    window.addEventListener("mousemove", this.onMouseMove);
+    window.addEventListener("resize", this.onResize);
+    document.addEventListener("pointerlockchange", this.onPointerLockChange);
+  }
+
+  private loop = (): void => {
+    if (this.disposed) return;
+    this.rafId = requestAnimationFrame(this.loop);
+
+    const dt = Math.min(this.clock.getDelta(), 0.05);
+    this.elapsed += dt;
+
+    const inCar = this.vehicle.isOccupied;
+
+    if (inCar) {
+      const throttle =
+        (this.keys.has("KeyW") || this.keys.has("ArrowUp") ? 1 : 0) -
+        (this.keys.has("KeyS") || this.keys.has("ArrowDown") ? 1 : 0);
+      const steer =
+        (this.keys.has("KeyA") || this.keys.has("ArrowLeft") ? 1 : 0) -
+        (this.keys.has("KeyD") || this.keys.has("ArrowRight") ? 1 : 0);
+      const handbrake = this.keys.has("Space");
+
+      this.vehicle.step(dt, throttle, steer, handbrake);
+      this.physics.step(dt, new THREE.Vector3(), false, false, false, true);
+    } else {
+      const forward = new THREE.Vector3(-Math.sin(this.yaw), 0, -Math.cos(this.yaw));
+      const right = new THREE.Vector3(Math.cos(this.yaw), 0, -Math.sin(this.yaw));
+      const moveIntent = new THREE.Vector3();
+
+      if (this.keys.has("KeyW") || this.keys.has("ArrowUp")) moveIntent.add(forward);
+      if (this.keys.has("KeyS") || this.keys.has("ArrowDown")) moveIntent.sub(forward);
+      if (this.keys.has("KeyD") || this.keys.has("ArrowRight")) moveIntent.add(right);
+      if (this.keys.has("KeyA") || this.keys.has("ArrowLeft")) moveIntent.sub(right);
+      if (moveIntent.lengthSq() > 0) moveIntent.normalize();
+
+      const sprint = this.keys.has("ShiftLeft") || this.keys.has("ShiftRight");
+      const jump = this.keys.has("Space");
+      const crouch = this.keys.has("KeyC") || this.keys.has("ControlLeft");
+
+      this.vehicle.step(dt, 0, 0, false);
+      this.physics.step(dt, moveIntent, sprint, jump, crouch, false);
+    }
+
+    const carPos = this.vehicle.getPosition();
+    const carQuat = this.vehicle.getQuaternion();
+    let focusPos: THREE.Vector3;
+
+    if (inCar) {
+      this.physics.teleportPlayer(carPos);
+      this.nearVehicle = false;
+      focusPos = carPos.clone();
+
+      // Auto-center chase camera gently while driving if user isn't dragging mouse
+      if (!this.isDragging && Math.abs(this.vehicle.speedKmh) > 6) {
+        this.chaseCamOffsetYaw = THREE.MathUtils.lerp(
+          this.chaseCamOffsetYaw,
+          0,
+          1 - Math.exp(-1.6 * dt)
+        );
+      }
+
+      if (this.cameraMode === "third") {
+        const carForward = new THREE.Vector3(0, 0, -1).applyQuaternion(carQuat);
+        const flatYaw = Math.atan2(-carForward.x, -carForward.z) + this.chaseCamOffsetYaw;
+        const chaseDir = new THREE.Vector3(
+          Math.sin(flatYaw) * Math.cos(this.pitch),
+          -Math.sin(this.pitch) + 0.24,
+          Math.cos(flatYaw) * Math.cos(this.pitch)
+        ).normalize();
+
+        const lookAt = carPos.clone().add(new THREE.Vector3(0, 1.05, 0));
+        const desiredCam = lookAt.clone().addScaledVector(chaseDir, 6.8);
+        const safeCam = this.physics.clampCameraAgainstWorld(lookAt, desiredCam);
+        this.camera.position.lerp(safeCam, 1 - Math.exp(-10 * dt));
+        this.camera.lookAt(lookAt);
+
+        const targetFov = 62 + Math.min(11, this.vehicle.speedKmh * 0.12);
+        this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, targetFov, dt * 5);
+        this.camera.updateProjectionMatrix();
+      } else {
+        // First-person cockpit camera inside driver's seat
+        const eyeLocal = new THREE.Vector3(-0.40, 1.05, 0.05).applyQuaternion(carQuat);
+        const lookLocal = new THREE.Vector3(-0.40, 1.0, -10.0).applyQuaternion(carQuat);
+        this.camera.position.copy(carPos).add(eyeLocal);
+        this.camera.lookAt(carPos.clone().add(lookLocal));
+      }
+
+      this.avatar.setDrivingPose(
+        this.vehicle.getSeatWorldPosition(),
+        carQuat,
+        this.cameraMode === "third"
+      );
+      if (this.building) this.building.updateEffects(dt);
+      this.targetingTree = false;
+      this.targetingBuiltPiece = false;
+    } else {
+      const pPos = this.physics.playerPos;
+      focusPos = pPos;
+      this.nearVehicle = pPos.distanceTo(carPos) < 5.2;
+
+      const right = new THREE.Vector3(Math.cos(this.yaw), 0, -Math.sin(this.yaw));
+      const shoulderOffset =
+        this.cameraMode === "third"
+          ? right.clone().multiplyScalar(0.55)
+          : new THREE.Vector3();
+      const lookTarget = new THREE.Vector3(pPos.x, pPos.y + 0.78, pPos.z).add(
+        shoulderOffset
+      );
+      const camDir = new THREE.Vector3(
+        Math.sin(this.yaw) * Math.cos(this.pitch),
+        -Math.sin(this.pitch),
+        Math.cos(this.yaw) * Math.cos(this.pitch)
+      ).normalize();
+
+      if (this.cameraMode === "third") {
+        const desiredCamPos = lookTarget.clone().addScaledVector(camDir, 4.9);
+        const safeCamPos = this.physics.clampCameraAgainstWorld(lookTarget, desiredCamPos);
+        this.camera.position.lerp(safeCamPos, 1 - Math.exp(-18 * dt));
+        this.camera.lookAt(lookTarget);
+      } else {
+        this.camera.position.copy(lookTarget);
+        const fpLook = lookTarget.clone().sub(camDir);
+        this.camera.lookAt(fpLook);
+      }
+
+      this.building.updatePreview(this.camera);
+      this.building.updateEffects(dt);
+
+      const rayDir = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion);
+      const rayHit = this.physics.castRayWithNormal(this.camera.position, rayDir, 14);
+      this.targetingTree = rayHit
+        ? rayHit.distance <= 9.5 && this.physics.treeColliders.has(rayHit.colliderHandle)
+        : false;
+      this.targetingBuiltPiece = rayHit
+        ? this.building.colliderToPiece.has(rayHit.colliderHandle)
+        : false;
+
+      this.avatar.update(
+        dt,
+        pPos,
+        this.physics.playerVel,
+        this.physics.isGrounded,
+        this.physics.isSwimming,
+        this.cameraMode === "third"
+      );
+    }
+
+    this.skySystem.update(this.elapsed, focusPos);
+    this.treeSystem.update(
+      this.elapsed,
+      this.skySystem.sunDirection,
+      this.skySystem.sunLight.color
+    );
+    this.grassSystem.update(
+      this.elapsed,
+      focusPos,
+      this.skySystem.sunDirection,
+      this.skySystem.sunLight.color
+    );
+    this.waterSystem.update(
+      dt,
+      this.elapsed,
+      this.skySystem.sunDirection,
+      this.skySystem.sunLight.color,
+      this.skySystem.hemiLight.color
+    );
+
+    this.dustPoints.position.y = Math.sin(this.elapsed * 0.45) * 0.35;
+
+    if (this.toastTimer > 0) {
+      this.toastTimer -= dt;
+      if (this.toastTimer <= 0) this.actionToast = null;
+    }
+
+    this.fpsFrames++;
+    this.fpsAccum += dt;
+    if (this.fpsAccum >= 0.5) {
+      this.currentFps = Math.round(this.fpsFrames / this.fpsAccum);
+      this.fpsFrames = 0;
+      this.fpsAccum = 0;
+    }
+
+    this.hudTimer += dt;
+    if (this.hudTimer >= 0.12) {
+      this.hudTimer = 0;
+      this.pushHudSnapshot();
+    }
+
+    this.composer.render();
+  };
+
+  private getCurrentBiomeLabel(pos: THREE.Vector3): string {
+    if (this.physics.isSwimming) return "Laguna / Río";
+    if (pos.z < -62 && pos.y > 20) return "Altiplano de la Cumbre";
+    if (Math.hypot(pos.x - EAST_LAKE_CENTER.x, pos.z - EAST_LAKE_CENTER.z) < 55) {
+      return "Lago del Este";
+    }
+    if (Math.hypot(pos.x, pos.z + 40) < 35) return "Valle de la Cascada";
+    if (pos.x < -45 || pos.x > 52) return "Bosque Profundo";
+    if (pos.y > WATER_LEVEL + 12) return "Ladera de Montaña";
+    return "Planicies Soleadas";
+  }
+
+  private pushHudSnapshot(): void {
+    const pPos = this.physics.playerPos;
+    const tiltAnglesDeg = [0, 26, 45, 90];
+    this.onHudUpdate({
+      fps: this.currentFps,
+      altitude: Math.round(pPos.y * 10) / 10,
+      speed:
+        Math.round(
+          Math.hypot(this.physics.playerVel.x, this.physics.playerVel.z) * 10
+        ) / 10,
+      isSwimming: this.physics.isSwimming,
+      isWading: this.physics.isWading,
+      cameraMode: this.cameraMode,
+      biomeName: this.getCurrentBiomeLabel(pPos),
+      pointerLocked: this.pointerLocked,
+      isPlaying: this.isPlaying,
+      buildMode: this.building?.buildMode ?? true,
+      selectedPieceIndex: this.building?.selectedIndex ?? 0,
+      selectedPieceType: this.building?.selectedDef.type ?? "floor",
+      woodCount: this.building?.woodCount ?? 120,
+      creativeInfinite: this.building?.creativeInfinite ?? false,
+      snapEnabled: this.building?.snapEnabled ?? true,
+      yawDeg: this.building?.yawDeg ?? 0,
+      tiltDeg: tiltAnglesDeg[this.building?.tiltIndex ?? 0] ?? 0,
+      scale: this.building?.scale ?? 1.0,
+      builtCount: this.building?.pieces.length ?? 0,
+      targetingTree: this.targetingTree,
+      targetingBuiltPiece: this.targetingBuiltPiece,
+      actionToast: this.actionToast,
+      inVehicle: this.vehicle?.isOccupied ?? false,
+      nearVehicle: this.nearVehicle,
+      vehicleSpeedKmh: this.vehicle?.speedKmh ?? 0,
+      headlightsOn: this.vehicle?.headlightsOn ?? false,
+    });
+  }
+
+  public dispose(): void {
+    this.disposed = true;
+    cancelAnimationFrame(this.rafId);
+    window.removeEventListener("keydown", this.onKeyDown);
+    window.removeEventListener("keyup", this.onKeyUp);
+    window.removeEventListener("mousedown", this.onMouseDown);
+    window.removeEventListener("mouseup", this.onMouseUp);
+    window.removeEventListener("contextmenu", this.onContextMenu);
+    window.removeEventListener("mousemove", this.onMouseMove);
+    window.removeEventListener("resize", this.onResize);
+    document.removeEventListener("pointerlockchange", this.onPointerLockChange);
+    this.skySystem?.dispose();
+    this.composer?.dispose();
+    this.renderer.dispose();
+    if (this.renderer.domElement.parentElement === this.container) {
+      this.container.removeChild(this.renderer.domElement);
+    }
+  }
+}
