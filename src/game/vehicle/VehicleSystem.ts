@@ -27,6 +27,9 @@ export class VehicleSystem {
   public isOccupied = false;
   public headlightsOn = false;
   public speedKmh = 0;
+  public onWaterSplash?: (x: number, z: number, strength: number) => void;
+  private wasInWater = false;
+  private waterSplashTimer = 0;
 
   private scene: THREE.Scene;
   private physics: PhysicsWorld;
@@ -569,20 +572,41 @@ export class VehicleSystem {
       );
     }
 
-    // Water buoyancy if car drives into deep lagoon/river
-    if (pos.z > -74 && pos.y < WATER_LEVEL + 0.3) {
-      const sub = clamp((WATER_LEVEL + 0.3 - pos.y) / 1.2, 0, 1);
-      if (sub > 0) {
-        this.body.applyImpulse(
-          {
-            x: -lv.x * mass * 2.2 * sub * safeDt,
-            y: (mass * 19.6 * 1.15 - lv.y * mass * 3.5) * sub * safeDt,
-            z: -lv.z * mass * 2.2 * sub * safeDt,
-          },
-          true
+    // Water buoyancy & splash wakes if car drives into lagoon/river
+    const inWaterNow = pos.z > -74 && pos.y < WATER_LEVEL + 0.55;
+    this.waterSplashTimer = Math.max(0, this.waterSplashTimer - safeDt);
+    if (inWaterNow) {
+      if (!this.wasInWater) {
+        const entryStr = clamp(
+          Math.abs(lv.y) * 0.2 + Math.abs(forwardSpeed) * 0.09 + 0.75,
+          0.9,
+          2.1
+        );
+        this.onWaterSplash?.(pos.x, pos.z, entryStr);
+        this.waterSplashTimer = 0.16;
+      } else if (Math.abs(forwardSpeed) > 3.0 && this.waterSplashTimer <= 0) {
+        this.waterSplashTimer = 0.14;
+        this.onWaterSplash?.(
+          pos.x,
+          pos.z,
+          clamp(Math.abs(forwardSpeed) * 0.08, 0.5, 1.35)
         );
       }
+      if (pos.y < WATER_LEVEL + 0.3) {
+        const sub = clamp((WATER_LEVEL + 0.3 - pos.y) / 1.2, 0, 1);
+        if (sub > 0) {
+          this.body.applyImpulse(
+            {
+              x: -lv.x * mass * 2.2 * sub * safeDt,
+              y: (mass * 19.6 * 1.15 - lv.y * mass * 3.5) * sub * safeDt,
+              z: -lv.z * mass * 2.2 * sub * safeDt,
+            },
+            true
+          );
+        }
+      }
     }
+    this.wasInWater = inWaterNow;
 
     // Sync 3D chassis transform
     this.group.position.copy(pos);

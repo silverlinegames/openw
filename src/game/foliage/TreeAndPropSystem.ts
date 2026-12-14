@@ -238,13 +238,13 @@ export class TreeAndPropSystem {
 
     const up = new THREE.Vector3(0, 1, 0);
 
-    // 5 primary spreading limbs anchored strictly on the trunk centerline
-    const limbCount = 5;
+    // 7 primary spreading limbs + secondary upper forks for a dense, rounded oak silhouette
+    const limbCount = 7;
     for (let i = 0; i < limbCount; i++) {
-      const ang = (i / limbCount) * Math.PI * 2 + rng() * 0.42;
-      const tilt = 0.58 + rng() * 0.28;
-      const len = 2.7 + rng() * 1.1;
-      const startFrac = 0.56 + rng() * 0.26;
+      const ang = (i / limbCount) * Math.PI * 2 + rng() * 0.35;
+      const tilt = 0.52 + rng() * 0.34;
+      const len = 2.65 + rng() * 1.15;
+      const startFrac = 0.52 + rng() * 0.30;
       const startY = trunkH * startFrac;
       const startX = Math.sin(startFrac * Math.PI) * 0.14;
       const startZ = Math.sin(startFrac * Math.PI * 1.1) * 0.08;
@@ -255,44 +255,93 @@ export class TreeAndPropSystem {
         Math.sin(tilt) * Math.sin(ang)
       ).normalize();
 
-      const limb = new THREE.CylinderGeometry(0.08, 0.21, len, 7, 2);
+      const limb = new THREE.CylinderGeometry(0.075, 0.21, len, 7, 2);
       limb.translate(0, len * 0.5, 0);
       const q = new THREE.Quaternion().setFromUnitVectors(up, limbDir);
       limb.applyQuaternion(q);
       limb.translate(startX, startY, startZ);
       barkParts.push(limb);
 
-      // Exact tip position along limbDir
+      // Mid-limb & exact tip positions along limbDir
+      const midX = startX + limbDir.x * (len * 0.58);
+      const midY = startY + limbDir.y * (len * 0.58);
+      const midZ = startZ + limbDir.z * (len * 0.58);
+
       const tipX = startX + limbDir.x * len;
       const tipY = startY + limbDir.y * len;
       const tipZ = startZ + limbDir.z * len;
 
-      // 9 crossed foliage cards centered around exact limb tip
-      for (let c = 0; c < 9; c++) {
-        const cardSize = 2.35 + rng() * 1.2;
+      // Secondary side fork near upper limb
+      if (i % 2 === 0) {
+        const subLen = 1.45 + rng() * 0.45;
+        const subAng = ang + (rng() > 0.5 ? 0.65 : -0.65);
+        const subDir = new THREE.Vector3(
+          Math.sin(0.65) * Math.cos(subAng),
+          Math.cos(0.65),
+          Math.sin(0.65) * Math.sin(subAng)
+        ).normalize();
+        const subLimb = new THREE.CylinderGeometry(0.04, 0.09, subLen, 5, 1);
+        subLimb.translate(0, subLen * 0.5, 0);
+        subLimb.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(up, subDir));
+        subLimb.translate(midX, midY, midZ);
+        barkParts.push(subLimb);
+
+        for (let s = 0; s < 4; s++) {
+          const cardSize = 2.4 + rng() * 1.05;
+          const card = new THREE.PlaneGeometry(cardSize, cardSize);
+          card.rotateX((rng() - 0.5) * 1.1);
+          card.rotateY(rng() * Math.PI * 2);
+          card.rotateZ((rng() - 0.5) * 0.6);
+          card.translate(
+            midX + subDir.x * subLen + (rng() - 0.5) * 1.3,
+            midY + subDir.y * subLen + (rng() - 0.25) * 1.1,
+            midZ + subDir.z * subLen + (rng() - 0.5) * 1.3
+          );
+          leafParts.push(card);
+        }
+      }
+
+      // Inner bridging foliage cards along the mid-limb to prevent hollow gaps
+      for (let m = 0; m < 4; m++) {
+        const cardSize = 2.45 + rng() * 0.95;
         const card = new THREE.PlaneGeometry(cardSize, cardSize);
-        card.rotateX((rng() - 0.5) * 1.15);
+        card.rotateX((rng() - 0.5) * 1.2);
         card.rotateY(rng() * Math.PI * 2);
-        card.rotateZ((rng() - 0.5) * 0.7);
         card.translate(
-          tipX + (rng() - 0.5) * 1.9,
-          tipY + (rng() - 0.25) * 1.45,
-          tipZ + (rng() - 0.5) * 1.9
+          midX + (rng() - 0.5) * 1.4,
+          midY + (rng() - 0.2) * 1.1,
+          midZ + (rng() - 0.5) * 1.4
+        );
+        leafParts.push(card);
+      }
+
+      // 13 full overlapping foliage cards clustered around exact limb tip
+      for (let c = 0; c < 13; c++) {
+        const cardSize = 2.55 + rng() * 1.25;
+        const card = new THREE.PlaneGeometry(cardSize, cardSize);
+        card.rotateX((rng() - 0.5) * 1.25);
+        card.rotateY(rng() * Math.PI * 2);
+        card.rotateZ((rng() - 0.5) * 0.75);
+        card.translate(
+          tipX + (rng() - 0.5) * 2.05,
+          tipY + (rng() - 0.28) * 1.55,
+          tipZ + (rng() - 0.5) * 2.05
         );
         leafParts.push(card);
       }
     }
 
-    // Crown apex leaf cluster
-    for (let c = 0; c < 12; c++) {
-      const cardSize = 2.5 + rng() * 1.1;
+    // Lush multi-layer crown apex dome
+    for (let c = 0; c < 24; c++) {
+      const cardSize = 2.7 + rng() * 1.35;
       const card = new THREE.PlaneGeometry(cardSize, cardSize);
-      card.rotateX((rng() - 0.5) * 1.0);
+      card.rotateX((rng() - 0.5) * 1.15);
       card.rotateY(rng() * Math.PI * 2);
+      card.rotateZ((rng() - 0.5) * 0.65);
       card.translate(
-        (rng() - 0.5) * 2.2,
-        trunkH + 1.0 + rng() * 1.5,
-        (rng() - 0.5) * 2.2
+        (rng() - 0.5) * 2.8,
+        trunkH + 0.55 + rng() * 2.25,
+        (rng() - 0.5) * 2.8
       );
       leafParts.push(card);
     }
@@ -304,7 +353,7 @@ export class TreeAndPropSystem {
   }
 
   /**
-   * Builds a tall Alpine/Mountain Pine prototype with tiered radiating branch cards.
+   * Builds a tall Alpine/Mountain Pine prototype with 9 dense tiered radiating bough layers.
    */
   private buildPinePrototype(seed: number): {
     trunk: THREE.BufferGeometry;
@@ -314,30 +363,51 @@ export class TreeAndPropSystem {
     const barkParts: THREE.BufferGeometry[] = [];
     const needleParts: THREE.BufferGeometry[] = [];
 
-    const height = 10.5;
-    const trunk = new THREE.CylinderGeometry(0.11, 0.42, height, 8, 3);
+    const height = 10.8;
+    const trunk = new THREE.CylinderGeometry(0.10, 0.43, height, 8, 3);
     trunk.translate(0, height * 0.5, 0);
     barkParts.push(trunk);
 
-    const tiers = 7;
+    const tiers = 9;
     for (let t = 0; t < tiers; t++) {
       const frac = t / (tiers - 1); // 0 bottom, 1 top
-      const y = 2.4 + frac * (height - 2.6);
-      const radius = (1 - frac * 0.75) * 3.1;
-      const cardsInTier = t < 4 ? 6 : 4;
+      const y = 2.1 + frac * (height - 2.25);
+      const radius = (1 - frac * 0.78) * 3.35;
+      const cardsInTier = t < 5 ? 8 : 6;
 
       for (let k = 0; k < cardsInTier; k++) {
-        const ang = (k / cardsInTier) * Math.PI * 2 + t * 0.55 + rng() * 0.25;
-        const cardW = radius * 1.15;
-        const cardH = radius * 1.05;
+        const ang = (k / cardsInTier) * Math.PI * 2 + t * 0.52 + rng() * 0.25;
+        const cardW = radius * 1.32;
+        const cardH = radius * 1.18;
+
+        // Primary outward sloping bough card
         const card = new THREE.PlaneGeometry(cardW, cardH);
-        // Angle slightly downward like real pine boughs
-        card.translate(0, cardH * 0.45, 0);
-        card.rotateX(Math.PI * 0.36 + rng() * 0.14);
+        card.translate(0, cardH * 0.44, 0);
+        card.rotateX(Math.PI * 0.37 + rng() * 0.14);
         card.rotateY(ang);
         card.translate(0, y, 0);
         needleParts.push(card);
+
+        // Alternate angled cross-bough card for 3D volumetric fullness
+        if (k % 2 === 0) {
+          const vCard = new THREE.PlaneGeometry(cardW * 0.88, cardH * 0.78);
+          vCard.translate(0, cardH * 0.36, 0);
+          vCard.rotateZ((rng() - 0.5) * 0.45);
+          vCard.rotateX(Math.PI * 0.27 + rng() * 0.12);
+          vCard.rotateY(ang + 0.28);
+          vCard.translate(0, y + 0.15, 0);
+          needleParts.push(vCard);
+        }
       }
+    }
+
+    // Crisp crown spire needle cluster
+    for (let a = 0; a < 5; a++) {
+      const spire = new THREE.PlaneGeometry(1.15, 1.8);
+      spire.rotateX((rng() - 0.5) * 0.35);
+      spire.rotateY((a / 5) * Math.PI * 2);
+      spire.translate(0, height + 0.2, 0);
+      needleParts.push(spire);
     }
 
     return {
@@ -426,30 +496,46 @@ export class TreeAndPropSystem {
       geo: THREE.BufferGeometry,
       mat: THREE.Material,
       matrices: THREE.Matrix4[],
-      depthMat?: THREE.Material
+      depthMat?: THREE.Material,
+      tintFoliage = false
     ): THREE.InstancedMesh | null => {
       if (matrices.length === 0) return null;
       const mesh = new THREE.InstancedMesh(geo, mat, matrices.length);
       mesh.castShadow = true;
       mesh.receiveShadow = true;
       if (depthMat) mesh.customDepthMaterial = depthMat;
-      matrices.forEach((m, i) => mesh.setMatrixAt(i, m));
+      const tint = new THREE.Color();
+      matrices.forEach((m, i) => {
+        mesh.setMatrixAt(i, m);
+        if (tintFoliage) {
+          // Subtle warm-olive to deep-emerald natural variation per tree
+          const hShift = ((i * 37) % 100) / 100;
+          tint.setRGB(
+            0.84 + hShift * 0.22,
+            0.90 + ((i * 53) % 100) / 100 * 0.18,
+            0.76 + ((i * 19) % 100) / 100 * 0.20
+          );
+          mesh.setColorAt(i, tint);
+        }
+      });
       mesh.instanceMatrix.needsUpdate = true;
+      if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
       this.group.add(mesh);
       return mesh;
     };
 
     this.oakTrunkMesh = addInstanced(oakProto.trunk, barkMat, oakTransforms);
-    this.oakFoliageMesh = addInstanced(oakProto.foliage, leafMat, oakTransforms, leafDepthMat);
+    this.oakFoliageMesh = addInstanced(oakProto.foliage, leafMat, oakTransforms, leafDepthMat, true);
     this.pineTrunkMesh = addInstanced(pineProto.trunk, barkMat, pineTransforms);
-    this.pineFoliageMesh = addInstanced(pineProto.foliage, pineMat, pineTransforms, pineDepthMat);
+    this.pineFoliageMesh = addInstanced(pineProto.foliage, pineMat, pineTransforms, pineDepthMat, true);
 
-    // Shrubs using crossed leaf cluster cards
-    const bushGeoA = new THREE.PlaneGeometry(1.7, 1.45);
+    // Shrubs using dense 4-card crossed leaf clusters
+    const bushGeoA = new THREE.PlaneGeometry(1.9, 1.6);
     const bushGeoB = bushGeoA.clone().rotateY(Math.PI / 2);
-    const bushGeoC = bushGeoA.clone().rotateY(Math.PI / 4).rotateX(0.25);
-    const bushGeo = mergeGeometries([bushGeoA, bushGeoB, bushGeoC], false);
-    addInstanced(bushGeo, leafMat, bushTransforms, leafDepthMat);
+    const bushGeoC = bushGeoA.clone().rotateY(Math.PI / 4).rotateX(0.28);
+    const bushGeoD = bushGeoA.clone().rotateY(-Math.PI / 4).rotateX(-0.22);
+    const bushGeo = mergeGeometries([bushGeoA, bushGeoB, bushGeoC, bushGeoD], false);
+    addInstanced(bushGeo, leafMat, bushTransforms, leafDepthMat, true);
   }
 
   private scatterBoulders(rockMat: THREE.Material): void {

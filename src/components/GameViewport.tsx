@@ -5,6 +5,7 @@ import {
   Axe,
   Box,
   Car,
+  Compass,
   Copy,
   Eye,
   Grid,
@@ -16,13 +17,17 @@ import {
   Link2,
   Mountain,
   Move,
+  MoveHorizontal,
   Paintbrush,
   Play,
   RotateCw,
+  Sparkles,
   Sun,
   Trash2,
+  Trees,
   Undo2,
   Waves,
+  Wrench,
 } from "lucide-react";
 import { CATALOG_BY_TYPE, DEFAULT_HOTBAR } from "@/game/building/catalog";
 import { GameEngine, HudSnapshot } from "@/game/engine/GameEngine";
@@ -49,6 +54,8 @@ const INITIAL_HUD: HudSnapshot = {
   paintFinish: "satin",
   canUndo: false,
   isCarryingMovedPiece: false,
+  isStretching: false,
+  stretchCount: 0,
   linkSourceActive: false,
   catalogOpen: false,
   woodCount: 150,
@@ -69,9 +76,9 @@ const INITIAL_HUD: HudSnapshot = {
 };
 
 const SUN_PRESETS = [
-  { label: "Amanecer", elevation: 7, azimuth: 92 },
-  { label: "Mañana", elevation: 27, azimuth: 95 },
-  { label: "Mediodía", elevation: 62, azimuth: 162 },
+  { label: "Amanecer", elevation: 7, azimuth: 82 },
+  { label: "Mañana", elevation: 28, azimuth: 82 },
+  { label: "Mediodía", elevation: 60, azimuth: 162 },
   { label: "Atardecer", elevation: 10, azimuth: -115 },
 ];
 
@@ -82,8 +89,9 @@ export default function GameViewport() {
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
-  const [sunElevation, setSunElevation] = useState(27);
-  const [sunAzimuth, setSunAzimuth] = useState(95);
+  const [sunElevation, setSunElevation] = useState(28);
+  const [sunAzimuth, setSunAzimuth] = useState(82);
+  const [menuTab, setMenuTab] = useState<"build" | "logic" | "drive">("build");
 
   useEffect(() => {
     const container = mountRef.current;
@@ -207,13 +215,17 @@ export default function GameViewport() {
           }
           onActivatePaintTool={() => {
             engineRef.current?.setToolMode("paint");
-            engineRef.current?.toggleCatalog();
+            engineRef.current?.closeCatalogAndResume();
           }}
           onActivateLinkTool={() => {
             engineRef.current?.setToolMode("link");
-            engineRef.current?.toggleCatalog();
+            engineRef.current?.closeCatalogAndResume();
           }}
-          onClose={() => engineRef.current?.toggleCatalog()}
+          onActivateStretchTool={() => {
+            engineRef.current?.setToolMode("stretch");
+            engineRef.current?.closeCatalogAndResume();
+          }}
+          onClose={() => engineRef.current?.closeCatalogAndResume()}
         />
       )}
 
@@ -259,9 +271,17 @@ export default function GameViewport() {
               [F] Talar árbol (+Madera)
             </span>
           )}
+          {!hud.nearVehicle && !hud.targetingInteractiveLabel && !hud.targetingTree && hud.buildMode && hud.toolMode === "stretch" && (
+            <span className="mt-3 rounded-full bg-slate-950/80 px-3 py-0.5 text-[11px] text-teal-200 border border-teal-400/45 shadow-lg">
+              {hud.isStretching
+                ? `[Click Izq] Colocar fila (${hud.stretchCount} piezas) · [Esc] Cancelar`
+                : "[Click Izq] Fijar inicio para estirar en bloques completos"}
+            </span>
+          )}
           {!hud.nearVehicle &&
             !hud.targetingInteractiveLabel &&
             !hud.targetingTree &&
+            hud.toolMode !== "stretch" &&
             hud.targetingBuiltPiece && (
               <span className="mt-3 rounded-full bg-slate-950/70 px-2.5 py-0.5 text-[11px] text-cyan-200 border border-cyan-300/30">
                 {hud.toolMode === "paint"
@@ -358,6 +378,18 @@ export default function GameViewport() {
             >
               <Hammer className="h-3 w-3" />
               <span>Colocar</span>
+            </button>
+
+            <button
+              onClick={() => engineRef.current?.setToolMode("stretch")}
+              className={`flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-medium backdrop-blur-md transition cursor-pointer ${
+                hud.buildMode && hud.toolMode === "stretch"
+                  ? "border-teal-400/70 bg-teal-500/25 text-teal-100"
+                  : "border-white/15 bg-slate-950/60 text-slate-200"
+              }`}
+            >
+              <MoveHorizontal className="h-3 w-3" />
+              <span>Estirar (N)</span>
             </button>
 
             <button
@@ -499,113 +531,303 @@ export default function GameViewport() {
           </div>
 
           <div className="pointer-events-none text-[10px] text-slate-200/80 bg-slate-950/45 rounded-full px-3 py-0.5 backdrop-blur-sm whitespace-nowrap">
-            Tab Catálogo · Click Izq Usar/Colocar · Click Der/X Borrar · [/] Escalar · F Activar/Talar · H Coche · Z Deshacer
+            Tab Catálogo · N Estirar · Click Izq Usar/Colocar · Click Der/X Borrar · [/] Escalar · F Activar/Talar · H Coche · Z Deshacer
           </div>
         </div>
       )}
 
-      {/* Pause / Start & Solar Lighting Panel */}
+      {/* Pause / Start & Sandbox Hub */}
       {!loading && !errorMsg && !hud.isPlaying && (
-        <div className="absolute inset-0 flex items-center justify-center bg-slate-950/30 backdrop-blur-[2px] p-4">
-          <div className="w-full max-w-md rounded-2xl border border-white/15 bg-slate-950/85 p-6 shadow-2xl backdrop-blur-xl">
-            <div className="flex items-center justify-between">
-              <div>
-                <h1 className="text-2xl font-bold tracking-tight text-white">
-                  Terra Viva
-                </h1>
-                <p className="text-xs text-slate-300 mt-0.5">
-                  Mundo Abierto 840m · Construcción Libre · Mecanismos · 4x4
-                </p>
-              </div>
-              <span className="rounded-full bg-emerald-500/20 border border-emerald-400/30 px-2.5 py-1 text-[11px] font-medium text-emerald-300">
-                {hud.builtCount} piezas
-              </span>
-            </div>
+        <div className="absolute inset-0 flex items-center justify-center bg-gradient-to-br from-slate-950/75 via-slate-900/45 to-emerald-950/45 backdrop-blur-[5px] p-4 sm:p-6 overflow-y-auto">
+          <div className="w-full max-w-4xl rounded-3xl border border-white/15 bg-slate-950/88 shadow-[0_32px_90px_rgba(0,0,0,0.65)] backdrop-blur-2xl overflow-hidden">
+            {/* Top Showcase Header */}
+            <div className="relative border-b border-white/10 bg-gradient-to-r from-emerald-500/15 via-slate-900/60 to-sky-500/15 px-6 py-5">
+              <div className="flex flex-wrap items-center justify-between gap-4">
+                <div>
+                  <div className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-[0.18em] text-emerald-300">
+                    <Sparkles className="h-3.5 w-3.5" />
+                    <span>Sandbox de Arquitectura y Físicas 3D</span>
+                  </div>
+                  <h1 className="mt-1 text-3xl font-extrabold tracking-tight text-white">
+                    Terra Viva
+                  </h1>
+                  <p className="mt-1 text-xs text-slate-300 max-w-xl">
+                    Construye estructuras completas por cuadrícula o libremente, diseña mecanismos con botones y palancas, pinta materiales PBR, conduce el 4×4 y explora lagos con físicas de agua.
+                  </p>
+                </div>
 
-            <button
-              onClick={() => engineRef.current?.enterPlayMode()}
-              className="mt-5 flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 active:scale-[0.99] transition px-4 py-3 text-sm font-semibold text-slate-950 shadow-lg cursor-pointer"
-            >
-              <Play className="h-4 w-4 fill-current" />
-              <span>Entrar a Construir y Explorar</span>
-            </button>
-
-            {/* Solar Time-of-Day Controls */}
-            <div className="mt-4 rounded-xl border border-white/10 bg-white/5 p-3.5">
-              <div className="flex items-center gap-2 text-xs font-semibold text-amber-200 mb-2.5">
-                <Sun className="h-3.5 w-3.5" />
-                <span>Iluminación Solar y Cielo Atmosférico</span>
-              </div>
-
-              <div className="grid grid-cols-4 gap-1.5 mb-3">
-                {SUN_PRESETS.map((preset) => (
-                  <button
-                    key={preset.label}
-                    onClick={() => applySun(preset.elevation, preset.azimuth)}
-                    className="rounded-lg border border-white/10 bg-white/5 hover:bg-white/15 px-2 py-1.5 text-[11px] font-medium text-slate-100 transition cursor-pointer"
-                  >
-                    {preset.label}
-                  </button>
-                ))}
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="rounded-xl border border-white/10 bg-slate-900/75 px-3 py-2 text-right">
+                    <div className="text-[10px] uppercase tracking-wider text-slate-400">
+                      Bioma actual
+                    </div>
+                    <div className="text-xs font-semibold text-emerald-300 flex items-center justify-end gap-1">
+                      <Compass className="h-3.5 w-3.5" />
+                      <span>{hud.biomeName}</span>
+                    </div>
+                  </div>
+                  <div className="rounded-xl border border-white/10 bg-slate-900/75 px-3 py-2 text-right">
+                    <div className="text-[10px] uppercase tracking-wider text-slate-400">
+                      En el mapa
+                    </div>
+                    <div className="text-xs font-semibold text-white">
+                      {hud.builtCount} piezas · {hud.creativeInfinite ? "∞ Mad." : `${hud.woodCount} Mad.`}
+                    </div>
+                  </div>
+                </div>
               </div>
 
-              <div className="space-y-2 text-[11px] text-slate-300">
-                <label className="flex items-center justify-between gap-3">
-                  <span>Elevación solar ({sunElevation}°)</span>
-                  <input
-                    type="range"
-                    min={3}
-                    max={75}
-                    value={sunElevation}
-                    onChange={(e) => applySun(Number(e.target.value), sunAzimuth)}
-                    className="w-40 accent-amber-400 cursor-pointer"
-                  />
-                </label>
-                <label className="flex items-center justify-between gap-3">
-                  <span>Azimut solar ({sunAzimuth}°)</span>
-                  <input
-                    type="range"
-                    min={-180}
-                    max={180}
-                    value={sunAzimuth}
-                    onChange={(e) => applySun(sunElevation, Number(e.target.value))}
-                    className="w-40 accent-amber-400 cursor-pointer"
-                  />
-                </label>
+              {/* Feature Chips */}
+              <div className="mt-4 flex flex-wrap gap-2 text-[11px]">
+                <span className="inline-flex items-center gap-1 rounded-full border border-emerald-400/25 bg-emerald-500/10 px-2.5 py-1 text-emerald-200">
+                  <Mountain className="h-3 w-3" /> Mundo 840×840m
+                </span>
+                <span className="inline-flex items-center gap-1 rounded-full border border-teal-400/25 bg-teal-500/10 px-2.5 py-1 text-teal-200">
+                  <MoveHorizontal className="h-3 w-3" /> Estirado por bloques (N)
+                </span>
+                <span className="inline-flex items-center gap-1 rounded-full border border-sky-400/25 bg-sky-500/10 px-2.5 py-1 text-sky-200">
+                  <Waves className="h-3 w-3" /> Olas, espuma y salpicaduras
+                </span>
+                <span className="inline-flex items-center gap-1 rounded-full border border-amber-400/25 bg-amber-500/10 px-2.5 py-1 text-amber-200">
+                  <Trees className="h-3 w-3" /> Bosques densos y pasto 3D
+                </span>
+                <span className="inline-flex items-center gap-1 rounded-full border border-orange-400/25 bg-orange-500/10 px-2.5 py-1 text-orange-200">
+                  <Car className="h-3 w-3" /> Todoterreno 4×4
+                </span>
               </div>
             </div>
 
-            {/* Sandbox Actions */}
-            <div className="mt-3 flex items-center gap-2">
-              <button
-                onClick={() => engineRef.current?.toggleCreativeInfinite()}
-                className={`flex-1 flex items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-medium transition cursor-pointer ${
-                  hud.creativeInfinite
-                    ? "border-emerald-400/50 bg-emerald-500/20 text-emerald-200"
-                    : "border-white/10 bg-white/5 text-slate-200 hover:bg-white/10"
-                }`}
-              >
-                <InfinityIcon className="h-3.5 w-3.5" />
-                <span>{hud.creativeInfinite ? "Madera ∞: ON" : "Madera ∞: OFF"}</span>
-              </button>
+            {/* Body Grid */}
+            <div className="grid grid-cols-1 md:grid-cols-12 gap-5 p-6">
+              {/* Left Column: Launch + Modes + Solar */}
+              <div className="md:col-span-6 flex flex-col gap-4">
+                <button
+                  onClick={() => engineRef.current?.enterPlayMode()}
+                  className="group flex w-full items-center justify-center gap-2.5 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-400 hover:from-emerald-400 hover:to-teal-300 active:scale-[0.99] transition px-5 py-3.5 text-sm font-bold text-slate-950 shadow-[0_12px_30px_rgba(16,185,129,0.35)] cursor-pointer"
+                >
+                  <Play className="h-4 w-4 fill-current transition-transform group-hover:translate-x-0.5" />
+                  <span>
+                    {hud.builtCount > 0
+                      ? "Continuar en Terra Viva"
+                      : "Entrar a Construir y Explorar"}
+                  </span>
+                </button>
 
-              <button
-                onClick={() => engineRef.current?.clearAllBuilds()}
-                className="flex items-center justify-center gap-1.5 rounded-xl border border-red-400/30 bg-red-500/10 hover:bg-red-500/20 px-3 py-2 text-xs font-medium text-red-200 transition cursor-pointer"
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-                <span>Limpiar mapa</span>
-              </button>
-            </div>
+                {/* Quick Mode Switches */}
+                <div className="rounded-2xl border border-white/10 bg-white/[0.03] p-3.5">
+                  <div className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-wider text-slate-300 mb-2.5">
+                    <Wrench className="h-3.5 w-3.5 text-emerald-300" />
+                    <span>Preferencias rápidas</span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      onClick={() => engineRef.current?.toggleCreativeInfinite()}
+                      className={`flex items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-medium transition cursor-pointer ${
+                        hud.creativeInfinite
+                          ? "border-emerald-400/50 bg-emerald-500/20 text-emerald-100"
+                          : "border-white/10 bg-white/5 text-slate-200 hover:bg-white/10"
+                      }`}
+                    >
+                      <InfinityIcon className="h-3.5 w-3.5" />
+                      <span>{hud.creativeInfinite ? "Madera ∞: ON" : "Madera ∞: OFF"}</span>
+                    </button>
 
-            {/* Controls Reference */}
-            <div className="mt-4 grid grid-cols-2 gap-x-4 gap-y-1.5 text-[11px] text-slate-300">
-              <div><span className="font-mono text-white">Tab</span> — Catálogo y Pintura</div>
-              <div><span className="font-mono text-white">1 – 8</span> — Barra rápida</div>
-              <div><span className="font-mono text-white">M / U / Z</span> — Mover / Duplicar / Undo</div>
-              <div><span className="font-mono text-white">K / F</span> — Vincular / Activar</div>
-              <div><span className="font-mono text-white">R / T / [ ]</span> — Rotar / Inclinar / Escala</div>
-              <div><span className="font-mono text-white">H / V</span> — Coche 4x4 / Cámara</div>
+                    <button
+                      onClick={() => engineRef.current?.toggleSnap()}
+                      className={`flex items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-medium transition cursor-pointer ${
+                        hud.snapEnabled
+                          ? "border-cyan-400/50 bg-cyan-500/20 text-cyan-100"
+                          : "border-white/10 bg-white/5 text-slate-200 hover:bg-white/10"
+                      }`}
+                    >
+                      <Grid className="h-3.5 w-3.5" />
+                      <span>{hud.snapEnabled ? "Cuadrícula: ON" : "Modo Libre"}</span>
+                    </button>
+
+                    <button
+                      onClick={() => engineRef.current?.toggleCameraMode()}
+                      className="flex items-center justify-center gap-1.5 rounded-xl border border-white/10 bg-white/5 hover:bg-white/10 px-3 py-2 text-xs font-medium text-slate-200 transition cursor-pointer"
+                    >
+                      <Eye className="h-3.5 w-3.5 text-sky-300" />
+                      <span>Cámara: {hud.cameraMode === "third" ? "3ª Persona" : "1ª Persona"}</span>
+                    </button>
+
+                    <button
+                      onClick={() => engineRef.current?.clearAllBuilds()}
+                      className="flex items-center justify-center gap-1.5 rounded-xl border border-red-400/30 bg-red-500/10 hover:bg-red-500/20 px-3 py-2 text-xs font-medium text-red-200 transition cursor-pointer"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      <span>Limpiar mapa</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Solar Controls */}
+                <div className="rounded-2xl border border-white/10 bg-white/[0.03] p-3.5">
+                  <div className="flex items-center justify-between text-xs font-semibold text-amber-200 mb-2.5">
+                    <span className="flex items-center gap-2">
+                      <Sun className="h-3.5 w-3.5" />
+                      Iluminación Solar y Atmósfera
+                    </span>
+                    <span className="text-[10px] font-mono text-slate-400">
+                      {sunElevation}° · {sunAzimuth}°
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-4 gap-1.5 mb-3">
+                    {SUN_PRESETS.map((preset) => {
+                      const activePreset =
+                        sunElevation === preset.elevation &&
+                        sunAzimuth === preset.azimuth;
+                      return (
+                        <button
+                          key={preset.label}
+                          onClick={() => applySun(preset.elevation, preset.azimuth)}
+                          className={`rounded-lg border px-2 py-1.5 text-[11px] font-medium transition cursor-pointer ${
+                            activePreset
+                              ? "border-amber-300/60 bg-amber-400/20 text-amber-100"
+                              : "border-white/10 bg-white/5 hover:bg-white/15 text-slate-200"
+                          }`}
+                        >
+                          {preset.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="space-y-2 text-[11px] text-slate-300">
+                    <label className="flex items-center justify-between gap-3">
+                      <span>Elevación ({sunElevation}°)</span>
+                      <input
+                        type="range"
+                        min={4}
+                        max={75}
+                        value={sunElevation}
+                        onChange={(e) => applySun(Number(e.target.value), sunAzimuth)}
+                        className="w-44 accent-amber-400 cursor-pointer"
+                      />
+                    </label>
+                    <label className="flex items-center justify-between gap-3">
+                      <span>Dirección ({sunAzimuth}°)</span>
+                      <input
+                        type="range"
+                        min={-180}
+                        max={180}
+                        value={sunAzimuth}
+                        onChange={(e) => applySun(sunElevation, Number(e.target.value))}
+                        className="w-44 accent-amber-400 cursor-pointer"
+                      />
+                    </label>
+                  </div>
+                </div>
+              </div>
+
+              {/* Right Column: Tabbed Controls & Workshop Guide */}
+              <div className="md:col-span-6 flex flex-col rounded-2xl border border-white/10 bg-white/[0.03] p-4">
+                <div className="flex items-center justify-between gap-2 border-b border-white/10 pb-3">
+                  <span className="text-xs font-semibold uppercase tracking-wider text-slate-200">
+                    Guía de Controles
+                  </span>
+                  <div className="flex items-center gap-1 rounded-xl bg-slate-900/90 p-1 border border-white/10">
+                    {[
+                      { id: "build", label: "Construir" },
+                      { id: "logic", label: "Mecanismos" },
+                      { id: "drive", label: "4×4 y Mundo" },
+                    ].map((t) => (
+                      <button
+                        key={t.id}
+                        onClick={() => setMenuTab(t.id as "build" | "logic" | "drive")}
+                        className={`rounded-lg px-2.5 py-1 text-[11px] font-medium transition cursor-pointer ${
+                          menuTab === t.id
+                            ? "bg-emerald-500 text-slate-950 font-semibold"
+                            : "text-slate-300 hover:text-white"
+                        }`}
+                      >
+                        {t.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {menuTab === "build" && (
+                  <div className="mt-3 space-y-2 text-xs text-slate-300 flex-1">
+                    <div className="flex items-center justify-between rounded-xl bg-slate-900/60 px-3 py-2 border border-white/5">
+                      <span>Catálogo arquitectónico y pintura</span>
+                      <kbd className="rounded bg-slate-800 px-2 py-0.5 font-mono text-[11px] text-emerald-300 border border-white/10">Tab</kbd>
+                    </div>
+                    <div className="flex items-center justify-between rounded-xl bg-slate-900/60 px-3 py-2 border border-white/5">
+                      <span>Estirar pisos o paredes en bloques exactos</span>
+                      <kbd className="rounded bg-slate-800 px-2 py-0.5 font-mono text-[11px] text-teal-300 border border-white/10">N</kbd>
+                    </div>
+                    <div className="flex items-center justify-between rounded-xl bg-slate-900/60 px-3 py-2 border border-white/5">
+                      <span>Colocar / Quitar pieza</span>
+                      <kbd className="rounded bg-slate-800 px-2 py-0.5 font-mono text-[11px] text-white border border-white/10">Click Izq / Der</kbd>
+                    </div>
+                    <div className="flex items-center justify-between rounded-xl bg-slate-900/60 px-3 py-2 border border-white/5">
+                      <span>Mover / Duplicar / Deshacer</span>
+                      <kbd className="rounded bg-slate-800 px-2 py-0.5 font-mono text-[11px] text-amber-200 border border-white/10">M · U · Z</kbd>
+                    </div>
+                    <div className="flex items-center justify-between rounded-xl bg-slate-900/60 px-3 py-2 border border-white/5">
+                      <span>Rotar / Inclinar / Escalar</span>
+                      <kbd className="rounded bg-slate-800 px-2 py-0.5 font-mono text-[11px] text-sky-200 border border-white/10">R · T · [ ]</kbd>
+                    </div>
+                    <div className="flex items-center justify-between rounded-xl bg-slate-900/60 px-3 py-2 border border-white/5">
+                      <span>Barra rápida / Cuadrícula</span>
+                      <kbd className="rounded bg-slate-800 px-2 py-0.5 font-mono text-[11px] text-white border border-white/10">1–8 · G</kbd>
+                    </div>
+                  </div>
+                )}
+
+                {menuTab === "logic" && (
+                  <div className="mt-3 space-y-2.5 text-xs text-slate-300 flex-1">
+                    <div className="rounded-xl border border-purple-400/20 bg-purple-500/10 p-3 text-[11px] text-purple-100 leading-relaxed">
+                      Coloca <strong>Botones, Palancas o Interruptores</strong> y conéctalos a <strong>Puertas, Lámparas, Pistones o Rotores</strong> usando la herramienta de vinculación.
+                    </div>
+                    <div className="flex items-center justify-between rounded-xl bg-slate-900/60 px-3 py-2 border border-white/5">
+                      <span>Vincular control con actuador</span>
+                      <kbd className="rounded bg-slate-800 px-2 py-0.5 font-mono text-[11px] text-purple-300 border border-white/10">K</kbd>
+                    </div>
+                    <div className="flex items-center justify-between rounded-xl bg-slate-900/60 px-3 py-2 border border-white/5">
+                      <span>Activar botón, puerta o interruptor</span>
+                      <kbd className="rounded bg-slate-800 px-2 py-0.5 font-mono text-[11px] text-emerald-300 border border-white/10">F</kbd>
+                    </div>
+                    <div className="flex items-center justify-between rounded-xl bg-slate-900/60 px-3 py-2 border border-white/5">
+                      <span>Pintar material, color y acabado PBR</span>
+                      <kbd className="rounded bg-slate-800 px-2 py-0.5 font-mono text-[11px] text-sky-300 border border-white/10">Tab → Pintura</kbd>
+                    </div>
+                  </div>
+                )}
+
+                {menuTab === "drive" && (
+                  <div className="mt-3 space-y-2 text-xs text-slate-300 flex-1">
+                    <div className="flex items-center justify-between rounded-xl bg-slate-900/60 px-3 py-2 border border-white/5">
+                      <span>Subir o bajar del Todoterreno 4×4</span>
+                      <kbd className="rounded bg-slate-800 px-2 py-0.5 font-mono text-[11px] text-orange-300 border border-white/10">H</kbd>
+                    </div>
+                    <div className="flex items-center justify-between rounded-xl bg-slate-900/60 px-3 py-2 border border-white/5">
+                      <span>Acelerar / Reversa / Derrapar</span>
+                      <kbd className="rounded bg-slate-800 px-2 py-0.5 font-mono text-[11px] text-white border border-white/10">WASD · Espacio</kbd>
+                    </div>
+                    <div className="flex items-center justify-between rounded-xl bg-slate-900/60 px-3 py-2 border border-white/5">
+                      <span>Faros / Enderezar coche</span>
+                      <kbd className="rounded bg-slate-800 px-2 py-0.5 font-mono text-[11px] text-amber-200 border border-white/10">L · R</kbd>
+                    </div>
+                    <div className="flex items-center justify-between rounded-xl bg-slate-900/60 px-3 py-2 border border-white/5">
+                      <span>Talar árbol / Lanzar piedra al lago</span>
+                      <kbd className="rounded bg-slate-800 px-2 py-0.5 font-mono text-[11px] text-emerald-200 border border-white/10">F · E</kbd>
+                    </div>
+                    <div className="flex items-center justify-between rounded-xl bg-slate-900/60 px-3 py-2 border border-white/5">
+                      <span>Cambiar cámara 1ª / 3ª persona</span>
+                      <kbd className="rounded bg-slate-800 px-2 py-0.5 font-mono text-[11px] text-white border border-white/10">V</kbd>
+                    </div>
+                  </div>
+                )}
+
+                <div className="mt-4 pt-3 border-t border-white/10 text-[11px] text-slate-400 flex items-center justify-between">
+                  <span>Auto-guardado local activo</span>
+                  <span>Presiona P para abrir este panel</span>
+                </div>
+              </div>
             </div>
           </div>
         </div>

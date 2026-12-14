@@ -18,6 +18,7 @@ export interface DynamicBodyItem {
   mesh: THREE.Mesh;
   radius: number; // effective submerged radius for buoyancy
   buoyancyScale: number; // >1 floats, <1 sinks
+  wasInWater?: boolean;
 }
 
 export class PhysicsWorld {
@@ -26,6 +27,8 @@ export class PhysicsWorld {
   public characterController!: RAPIER.KinematicCharacterController;
   public playerBody!: RAPIER.RigidBody;
   public playerCollider!: RAPIER.Collider;
+  public onWaterSplash?: (x: number, z: number, strength: number) => void;
+  private waterWavePhase = 0;
 
   public dynamicItems: DynamicBodyItem[] = [];
   public treeColliders = new Map<
@@ -332,14 +335,29 @@ export class PhysicsWorld {
     skipPlayerController = false
   ): void {
     const safeDt = Math.min(dt, 0.05);
+    this.waterWavePhase += safeDt * 1.9;
 
-    // 1. Apply Archimedes Buoyancy & Fluid Drag to all dynamic bodies in water
+    // 1. Apply Archimedes Buoyancy, Wave Bobbing & Fluid Drag to all dynamic bodies in water
     for (const item of this.dynamicItems) {
       const pos = item.body.translation();
       // Only check water below plateau elevation (or near lagoon/river)
-      if (pos.z > -72 && pos.y < WATER_LEVEL + item.radius) {
+      const inWaterNow = pos.z > -72 && pos.y < WATER_LEVEL + item.radius;
+      if (inWaterNow) {
+        const vel = item.body.linvel();
+        if (!item.wasInWater) {
+          const impact = Math.abs(vel.y) + Math.hypot(vel.x, vel.z) * 0.4;
+          if (impact > 1.1) {
+            this.onWaterSplash?.(
+              pos.x,
+              pos.z,
+              clamp(impact * 0.14 + item.radius * 0.65, 0.4, 1.85)
+            );
+          }
+        }
+        const waveSurfaceY =
+          WATER_LEVEL + Math.sin(pos.x * 0.36 + this.waterWavePhase) * 0.09;
         const submergence = clamp(
-          (WATER_LEVEL - (pos.y - item.radius)) / (item.radius * 2),
+          (waveSurfaceY - (pos.y - item.radius)) / (item.radius * 2),
           0,
           1
         );
@@ -348,7 +366,6 @@ export class PhysicsWorld {
           const gravityMag = 19.6;
           // Upward buoyant force counteracting gravity
           const buoyantForceY = mass * gravityMag * item.buoyancyScale * submergence;
-          const vel = item.body.linvel();
           // Quadratic-like viscous water damping
           const dragX = -vel.x * mass * 2.8 * submergence;
           const dragY = -vel.y * mass * 3.8 * submergence;
@@ -378,6 +395,7 @@ export class PhysicsWorld {
           );
         }
       }
+      item.wasInWater = inWaterNow;
     }
 
     // 2. Player Movement, Gravity, and Swimming Physics (skipped while seated in vehicle)

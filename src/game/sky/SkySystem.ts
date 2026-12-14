@@ -43,10 +43,10 @@ export class SkySystem {
     scene.add(this.sky);
 
     const skyUniforms = this.sky.material.uniforms;
-    skyUniforms["turbidity"].value = 4.2;
-    skyUniforms["rayleigh"].value = 1.85;
-    skyUniforms["mieCoefficient"].value = 0.0038;
-    skyUniforms["mieDirectionalG"].value = 0.84;
+    skyUniforms["turbidity"].value = 3.4;
+    skyUniforms["rayleigh"].value = 1.75;
+    skyUniforms["mieCoefficient"].value = 0.0014;
+    skyUniforms["mieDirectionalG"].value = 0.78;
 
     // Separate mini scene for baking clean PMREM sky environment reflections
     this.envScene = new THREE.Scene();
@@ -173,8 +173,8 @@ export class SkySystem {
     this.cloudMesh.frustumCulled = false;
     scene.add(this.cloudMesh);
 
-    // Subtle photographic Solar Disc + soft Mie atmospheric halo (non-blinding)
-    const sunDiscGeo = new THREE.PlaneGeometry(210, 210);
+    // Subtle photographic Solar Disc + soft Mie atmospheric aureole (visible, never blinding)
+    const sunDiscGeo = new THREE.PlaneGeometry(125, 125);
     const sunDiscMat = new THREE.ShaderMaterial({
       transparent: true,
       depthWrite: false,
@@ -194,12 +194,13 @@ export class SkySystem {
         varying vec2 vUv;
         void main() {
           float d = length(vUv - 0.5) * 2.0;
-          // Crisp small solar disc + delicate soft halo so it never obstructs scenery
-          float disc = 1.0 - smoothstep(0.032, 0.048, d);
-          float innerGlow = exp(-d * 14.0) * 0.26;
-          float outerHalo = exp(-d * 5.2) * 0.045;
-          float alpha = clamp(disc * 0.92 + innerGlow + outerHalo, 0.0, 0.95) * (1.0 - smoothstep(0.65, 1.0, d));
-          vec3 col = mix(uSunColor, vec3(1.0, 0.99, 0.94), disc * 0.85) * (disc * 1.35 + innerGlow + outerHalo);
+          // Crisp compact solar photosphere + subtle limb darkening & delicate aureole
+          float disc = 1.0 - smoothstep(0.022, 0.036, d);
+          float limb = mix(1.0, 0.82, smoothstep(0.0, 0.026, d));
+          float innerGlow = exp(-d * 18.0) * 0.14;
+          float outerHalo = exp(-d * 6.5) * 0.018;
+          float alpha = clamp(disc * 0.88 + innerGlow + outerHalo, 0.0, 0.90) * (1.0 - smoothstep(0.55, 1.0, d));
+          vec3 col = mix(uSunColor, vec3(1.0, 0.985, 0.93), disc * 0.8) * (disc * limb * 1.05 + innerGlow + outerHalo);
           gl_FragColor = vec4(col, alpha);
         }
       `,
@@ -208,7 +209,7 @@ export class SkySystem {
     this.sunDiscMesh.frustumCulled = false;
     scene.add(this.sunDiscMesh);
 
-    this.updateSun(scene, { elevationDeg: 27, azimuthDeg: 95 });
+    this.updateSun(scene, { elevationDeg: 28, azimuthDeg: 82 });
   }
 
   public updateSun(scene: THREE.Scene, config: SkyConfig): void {
@@ -223,10 +224,10 @@ export class SkySystem {
     u["sunPosition"].value.copy(this.sunDirection);
 
     const goldenFactor = 1 - clamp((elev - 4) / 28, 0, 1);
-    u["turbidity"].value = lerp(1.9, 6.0, goldenFactor);
-    u["rayleigh"].value = lerp(1.4, 2.5, goldenFactor);
-    u["mieCoefficient"].value = lerp(0.0016, 0.0038, goldenFactor);
-    u["mieDirectionalG"].value = lerp(0.84, 0.89, goldenFactor);
+    u["turbidity"].value = lerp(1.75, 5.2, goldenFactor);
+    u["rayleigh"].value = lerp(1.35, 2.35, goldenFactor);
+    u["mieCoefficient"].value = lerp(0.0009, 0.0022, goldenFactor);
+    u["mieDirectionalG"].value = lerp(0.76, 0.84, goldenFactor);
 
     // High-contrast sunlit key light vs muted cool shadows
     const noonColor = new THREE.Color(0xfff4e0);

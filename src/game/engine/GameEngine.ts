@@ -52,6 +52,8 @@ export interface HudSnapshot {
   paintFinish: FinishType;
   canUndo: boolean;
   isCarryingMovedPiece: boolean;
+  isStretching: boolean;
+  stretchCount: number;
   linkSourceActive: boolean;
   catalogOpen: boolean;
   woodCount: number;
@@ -124,6 +126,8 @@ export class GameEngine {
   private nearVehicle = false;
   private chaseCamOffsetYaw = 0;
   private catalogOpen = false;
+  private wasInWater = false;
+  private playerSplashCooldown = 0;
 
   constructor(container: HTMLElement, onHudUpdate: (hud: HudSnapshot) => void) {
     this.container = container;
@@ -152,9 +156,9 @@ export class GameEngine {
 
     this.bloomPass = new UnrealBloomPass(
       new THREE.Vector2(width, height),
-      0.035,
-      0.2,
-      3.8
+      0.024,
+      0.18,
+      4.2
     );
     this.composer.addPass(this.bloomPass);
     this.composer.addPass(new OutputPass());
@@ -181,6 +185,9 @@ export class GameEngine {
     );
 
     this.physics = new PhysicsWorld(this.scene, textures);
+    this.physics.onWaterSplash = (x, z, strength) => {
+      this.waterSystem?.spawnSplash(x, z, strength);
+    };
     await this.physics.init(
       this.terrainSystem.heightGrid,
       this.treeSystem.staticColliders
@@ -193,6 +200,9 @@ export class GameEngine {
     };
     this.building.loadFromStorage();
     this.vehicle = new VehicleSystem(this.scene, this.physics);
+    this.vehicle.onWaterSplash = (x, z, strength) => {
+      this.waterSystem?.spawnSplash(x, z, strength);
+    };
 
     this.avatar = new PlayerAvatar(this.scene);
     this.createAmbientPollen();
@@ -246,6 +256,7 @@ export class GameEngine {
     if (!this.building) return;
     this.building.selectCatalogPiece(type);
     this.catalogOpen = false;
+    this.tryLockPointer();
     this.showToast(`Seleccionado: ${CATALOG_BY_TYPE.get(type)?.label ?? type}`);
     this.pushHudSnapshot();
   }
@@ -255,6 +266,7 @@ export class GameEngine {
     this.building.setToolMode(mode);
     const labels: Record<BuildToolMode, string> = {
       place: "Herramienta: Colocar",
+      stretch: "Herramienta: Estirar por cuadrícula (N)",
       paint: "Herramienta: Pintar Material/Color",
       move: "Herramienta: Mover Pieza",
       link: "Herramienta: Vincular Controles",
@@ -291,12 +303,44 @@ export class GameEngine {
     this.pushHudSnapshot();
   }
 
+  private tryLockPointer(): void {
+    try {
+      const res = this.renderer.domElement.requestPointerLock?.() as unknown;
+      if (res && typeof (res as Promise<void>).catch === "function") {
+        (res as Promise<void>).catch(() => {
+          // Drag-to-look fallback remains active
+        });
+      }
+    } catch {
+      // Fallback gracefully
+    }
+  }
+
   public toggleCatalog(): void {
     if (!this.isPlaying || this.vehicle?.isOccupied) return;
     this.catalogOpen = !this.catalogOpen;
-    if (this.catalogOpen && document.pointerLockElement === this.renderer.domElement) {
-      document.exitPointerLock?.();
+    if (this.catalogOpen) {
+      if (document.pointerLockElement === this.renderer.domElement) {
+        document.exitPointerLock?.();
+      }
+    } else {
+      const activeEl = document.activeElement as HTMLElement | null;
+      if (activeEl && activeEl !== document.body && typeof activeEl.blur === "function") {
+        activeEl.blur();
+      }
+      this.tryLockPointer();
     }
+    this.pushHudSnapshot();
+  }
+
+  public closeCatalogAndResume(): void {
+    if (!this.catalogOpen) return;
+    this.catalogOpen = false;
+    const activeEl = document.activeElement as HTMLElement | null;
+    if (activeEl && activeEl !== document.body && typeof activeEl.blur === "function") {
+      activeEl.blur();
+    }
+    this.tryLockPointer();
     this.pushHudSnapshot();
   }
 
@@ -362,17 +406,9 @@ export class GameEngine {
 
   public enterPlayMode(): void {
     this.isPlaying = true;
+    this.catalogOpen = false;
     this.pushHudSnapshot();
-    try {
-      const res = this.renderer.domElement.requestPointerLock?.() as unknown;
-      if (res && typeof (res as Promise<void>).catch === "function") {
-        (res as Promise<void>).catch(() => {
-          // Drag-to-look fallback remains active
-        });
-      }
-    } catch {
-      // Fallback gracefully
-    }
+    this.tryLockPointer();
   }
 
   public exitPlayMode(): void {
@@ -454,7 +490,7 @@ export class GameEngine {
     if (activeTag === "INPUT" || activeTag === "TEXTAREA") {
       if (e.code === "Escape" || e.code === "Tab") {
         e.preventDefault();
-        this.toggleCatalog();
+        this.closeCatalogAndResume();
       }
       return;
     }
@@ -503,6 +539,8 @@ export class GameEngine {
       this.toggleBuildMode();
     } else if (e.code === "KeyZ") {
       this.undo();
+    } else if (e.code === "KeyN" && this.isPlaying) {
+      this.setToolMode(this.building.toolMode === "stretch" ? "place" : "stretch");
     } else if (e.code === "KeyM" && this.isPlaying) {
       if (this.building.isCarryingMovedPiece) {
         this.building.finishMovePiece();
@@ -553,7 +591,10 @@ export class GameEngine {
       this.performSecondaryAction();
     } else if (e.code === "KeyP" || e.code === "Escape") {
       if (this.catalogOpen) {
-        this.catalogOpen = false;
+        this.closeCatalogAndResume();
+      } else if (this.building?.isStretching) {
+        this.building.cancelStretch();
+        this.showToast("Estirado cancelado");
         this.pushHudSnapshot();
       } else if (this.isPlaying && !this.pointerLocked) {
         this.exitPlayMode();
@@ -573,13 +614,14 @@ export class GameEngine {
   };
 
   private onMouseDown = (e: MouseEvent) => {
-    if (!this.isPlaying) return;
+    if (!this.isPlaying || this.catalogOpen) return;
     if (this.pointerLocked) {
       if (e.button === 0) this.performPrimaryAction();
       else if (e.button === 2) this.performSecondaryAction();
       return;
     }
     if (e.target === this.renderer.domElement) {
+      this.tryLockPointer();
       this.isDragging = true;
       this.dragDist = 0;
       this.dragButton = e.button;
@@ -801,6 +843,20 @@ export class GameEngine {
         this.physics.isSwimming,
         this.cameraMode === "third"
       );
+
+      // Player water splash entry & wading wake ripples
+      const inWaterNow = this.physics.isSwimming || this.physics.isWading;
+      this.playerSplashCooldown = Math.max(0, this.playerSplashCooldown - dt);
+      const horizSpeed = Math.hypot(this.physics.playerVel.x, this.physics.playerVel.z);
+      if (inWaterNow && !this.wasInWater) {
+        const dropStrength = Math.min(1.6, 0.7 + Math.abs(this.physics.playerVel.y) * 0.11);
+        this.waterSystem.spawnSplash(pPos.x, pPos.z, dropStrength);
+        this.playerSplashCooldown = 0.25;
+      } else if (inWaterNow && horizSpeed > 1.8 && this.playerSplashCooldown <= 0) {
+        this.waterSystem.spawnSplash(pPos.x, pPos.z, Math.min(0.85, 0.3 + horizSpeed * 0.06));
+        this.playerSplashCooldown = 0.28;
+      }
+      this.wasInWater = inWaterNow;
     }
 
     this.skySystem.update(this.elapsed, focusPos);
@@ -886,6 +942,8 @@ export class GameEngine {
       paintFinish: this.building?.paintFinish ?? "satin",
       canUndo: this.building?.canUndo ?? false,
       isCarryingMovedPiece: this.building?.isCarryingMovedPiece ?? false,
+      isStretching: this.building?.isStretching ?? false,
+      stretchCount: this.building?.stretchCount ?? 0,
       linkSourceActive: Boolean(this.building?.linkSourceId),
       catalogOpen: this.catalogOpen,
       woodCount: this.building?.woodCount ?? 150,

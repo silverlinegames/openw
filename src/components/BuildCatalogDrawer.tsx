@@ -9,6 +9,7 @@ import {
   Paintbrush,
   Search,
   Sparkles,
+  StretchHorizontal,
   X,
 } from "lucide-react";
 import {
@@ -38,19 +39,224 @@ interface BuildCatalogDrawerProps {
   ) => void;
   onActivatePaintTool: () => void;
   onActivateLinkTool: () => void;
+  onActivateStretchTool: () => void;
   onClose: () => void;
 }
 
 const CATEGORIES: {
   id: BuildCategory;
   label: string;
+  count?: number;
   icon: React.ReactNode;
 }[] = [
-  { id: "estructuras", label: "Estructuras", icon: <Blocks className="h-3.5 w-3.5" /> },
-  { id: "muebles", label: "Muebles", icon: <Armchair className="h-3.5 w-3.5" /> },
-  { id: "interactivos", label: "Controles", icon: <Cpu className="h-3.5 w-3.5" /> },
+  { id: "estructuras", label: "Estructuras", count: 10, icon: <Blocks className="h-3.5 w-3.5" /> },
+  { id: "muebles", label: "Muebles", count: 8, icon: <Armchair className="h-3.5 w-3.5" /> },
+  { id: "interactivos", label: "Controles", count: 7, icon: <Cpu className="h-3.5 w-3.5" /> },
   { id: "materiales", label: "Pintura", icon: <Paintbrush className="h-3.5 w-3.5" /> },
 ];
+
+const STRETCHABLE_TYPES = new Set<BuildPieceType>([
+  "floor",
+  "wall",
+  "doorframe",
+  "window",
+  "roof",
+  "fence",
+  "arch",
+]);
+
+/** Crisp SVG architectural silhouette for each catalog piece */
+function PieceBlueprintIcon({ type }: { type: BuildPieceType }) {
+  const stroke = "currentColor";
+  switch (type) {
+    case "floor":
+      return (
+        <svg viewBox="0 0 36 36" className="w-7 h-7 text-emerald-300" fill="none" stroke={stroke} strokeWidth="1.8">
+          <polygon points="18,8 32,16 18,24 4,16" fill="currentColor" fillOpacity="0.16" />
+          <polyline points="4,16 4,21 18,29 32,21 32,16" />
+          <line x1="18" y1="24" x2="18" y2="29" />
+        </svg>
+      );
+    case "wall":
+      return (
+        <svg viewBox="0 0 36 36" className="w-7 h-7 text-emerald-300" fill="none" stroke={stroke} strokeWidth="1.8">
+          <rect x="6" y="7" width="24" height="22" rx="1.5" fill="currentColor" fillOpacity="0.16" />
+          <line x1="6" y1="14" x2="30" y2="14" strokeOpacity="0.5" />
+          <line x1="6" y1="22" x2="30" y2="22" strokeOpacity="0.5" />
+          <line x1="18" y1="7" x2="18" y2="14" strokeOpacity="0.5" />
+        </svg>
+      );
+    case "doorframe":
+      return (
+        <svg viewBox="0 0 36 36" className="w-7 h-7 text-emerald-300" fill="none" stroke={stroke} strokeWidth="1.8">
+          <path d="M6 29V7h24v22h-7V15H13v14z" fill="currentColor" fillOpacity="0.16" />
+        </svg>
+      );
+    case "window":
+      return (
+        <svg viewBox="0 0 36 36" className="w-7 h-7 text-emerald-300" fill="none" stroke={stroke} strokeWidth="1.8">
+          <rect x="6" y="7" width="24" height="22" fill="currentColor" fillOpacity="0.12" />
+          <rect x="11" y="12" width="14" height="10" fill="#0b131e" />
+          <line x1="18" y1="12" x2="18" y2="22" />
+        </svg>
+      );
+    case "ramp":
+      return (
+        <svg viewBox="0 0 36 36" className="w-7 h-7 text-emerald-300" fill="none" stroke={stroke} strokeWidth="1.8">
+          <polygon points="5,27 30,27 30,10" fill="currentColor" fillOpacity="0.18" />
+          <polyline points="8,24 14,24 14,19 20,19 20,15 26,15 26,10" />
+        </svg>
+      );
+    case "roof":
+      return (
+        <svg viewBox="0 0 36 36" className="w-7 h-7 text-emerald-300" fill="none" stroke={stroke} strokeWidth="1.8">
+          <polygon points="4,24 18,10 32,24 27,26 18,16 9,26" fill="currentColor" fillOpacity="0.2" />
+        </svg>
+      );
+    case "pillar":
+      return (
+        <svg viewBox="0 0 36 36" className="w-7 h-7 text-emerald-300" fill="none" stroke={stroke} strokeWidth="1.8">
+          <rect x="14" y="6" width="8" height="24" fill="currentColor" fillOpacity="0.2" />
+          <rect x="11" y="6" width="14" height="4" />
+          <rect x="11" y="26" width="14" height="4" />
+        </svg>
+      );
+    case "block":
+      return (
+        <svg viewBox="0 0 36 36" className="w-7 h-7 text-emerald-300" fill="none" stroke={stroke} strokeWidth="1.8">
+          <polygon points="18,6 30,13 30,25 18,31 6,25 6,13" fill="currentColor" fillOpacity="0.16" />
+          <polyline points="6,13 18,19 30,13" />
+          <line x1="18" y1="19" x2="18" y2="31" />
+        </svg>
+      );
+    case "arch":
+      return (
+        <svg viewBox="0 0 36 36" className="w-7 h-7 text-emerald-300" fill="none" stroke={stroke} strokeWidth="1.8">
+          <path d="M6 29V7h24v22h-6V16a6 6 0 0 0-12 0v13z" fill="currentColor" fillOpacity="0.16" />
+        </svg>
+      );
+    case "fence":
+      return (
+        <svg viewBox="0 0 36 36" className="w-7 h-7 text-emerald-300" fill="none" stroke={stroke} strokeWidth="1.8">
+          <line x1="8" y1="11" x2="8" y2="28" />
+          <line x1="18" y1="11" x2="18" y2="28" />
+          <line x1="28" y1="11" x2="28" y2="28" />
+          <line x1="5" y1="15" x2="31" y2="15" />
+          <line x1="5" y1="22" x2="31" y2="22" />
+        </svg>
+      );
+    case "chair":
+      return (
+        <svg viewBox="0 0 36 36" className="w-7 h-7 text-amber-300" fill="none" stroke={stroke} strokeWidth="1.8">
+          <polyline points="11,8 11,20 25,20" />
+          <line x1="11" y1="20" x2="11" y2="29" />
+          <line x1="25" y1="20" x2="25" y2="29" />
+        </svg>
+      );
+    case "table":
+      return (
+        <svg viewBox="0 0 36 36" className="w-7 h-7 text-amber-300" fill="none" stroke={stroke} strokeWidth="1.8">
+          <rect x="5" y="13" width="26" height="4" rx="1" fill="currentColor" fillOpacity="0.2" />
+          <line x1="9" y1="17" x2="9" y2="28" />
+          <line x1="27" y1="17" x2="27" y2="28" />
+        </svg>
+      );
+    case "bed":
+      return (
+        <svg viewBox="0 0 36 36" className="w-7 h-7 text-amber-300" fill="none" stroke={stroke} strokeWidth="1.8">
+          <path d="M5 26V12h4v6h22v8M5 22h26" />
+          <rect x="10" y="15" width="6" height="3" fill="currentColor" fillOpacity="0.3" />
+        </svg>
+      );
+    case "shelf":
+      return (
+        <svg viewBox="0 0 36 36" className="w-7 h-7 text-amber-300" fill="none" stroke={stroke} strokeWidth="1.8">
+          <rect x="8" y="6" width="20" height="24" />
+          <line x1="8" y1="14" x2="28" y2="14" />
+          <line x1="8" y1="22" x2="28" y2="22" />
+        </svg>
+      );
+    case "lamp":
+    case "lamp_ctrl":
+      return (
+        <svg viewBox="0 0 36 36" className="w-7 h-7 text-yellow-300" fill="none" stroke={stroke} strokeWidth="1.8">
+          <circle cx="18" cy="14" r="6" fill="currentColor" fillOpacity="0.25" />
+          <line x1="18" y1="20" x2="18" y2="29" />
+          <line x1="12" y1="29" x2="24" y2="29" />
+        </svg>
+      );
+    case "crate":
+      return (
+        <svg viewBox="0 0 36 36" className="w-7 h-7 text-amber-300" fill="none" stroke={stroke} strokeWidth="1.8">
+          <rect x="8" y="8" width="20" height="20" fill="currentColor" fillOpacity="0.16" />
+          <line x1="8" y1="8" x2="28" y2="28" />
+          <line x1="28" y1="8" x2="8" y2="28" />
+        </svg>
+      );
+    case "bench":
+      return (
+        <svg viewBox="0 0 36 36" className="w-7 h-7 text-amber-300" fill="none" stroke={stroke} strokeWidth="1.8">
+          <rect x="5" y="17" width="26" height="4" fill="currentColor" fillOpacity="0.2" />
+          <line x1="9" y1="21" x2="9" y2="27" />
+          <line x1="27" y1="21" x2="27" y2="27" />
+        </svg>
+      );
+    case "barrel":
+      return (
+        <svg viewBox="0 0 36 36" className="w-7 h-7 text-amber-300" fill="none" stroke={stroke} strokeWidth="1.8">
+          <ellipse cx="18" cy="9" rx="7" ry="2.5" />
+          <path d="M11 9v18c0 1.4 3.1 2.5 7 2.5s7-1.1 7-2.5V9" />
+          <line x1="11" y1="15" x2="25" y2="15" />
+          <line x1="11" y1="22" x2="25" y2="22" />
+        </svg>
+      );
+    case "button":
+      return (
+        <svg viewBox="0 0 36 36" className="w-7 h-7 text-purple-300" fill="none" stroke={stroke} strokeWidth="1.8">
+          <rect x="11" y="16" width="14" height="14" rx="1.5" fill="currentColor" fillOpacity="0.16" />
+          <circle cx="18" cy="12" r="4" fill="#22c55e" fillOpacity="0.45" />
+        </svg>
+      );
+    case "lever":
+      return (
+        <svg viewBox="0 0 36 36" className="w-7 h-7 text-purple-300" fill="none" stroke={stroke} strokeWidth="1.8">
+          <rect x="10" y="23" width="16" height="6" rx="1" fill="currentColor" fillOpacity="0.2" />
+          <line x1="18" y1="23" x2="27" y2="9" strokeWidth="2.4" />
+          <circle cx="27" cy="9" r="2.5" fill="currentColor" />
+        </svg>
+      );
+    case "switch":
+      return (
+        <svg viewBox="0 0 36 36" className="w-7 h-7 text-purple-300" fill="none" stroke={stroke} strokeWidth="1.8">
+          <rect x="11" y="7" width="14" height="22" rx="2" fill="currentColor" fillOpacity="0.16" />
+          <rect x="14" y="11" width="8" height="6" fill="#4ade80" fillOpacity="0.5" />
+        </svg>
+      );
+    case "door":
+      return (
+        <svg viewBox="0 0 36 36" className="w-7 h-7 text-cyan-300" fill="none" stroke={stroke} strokeWidth="1.8">
+          <rect x="10" y="6" width="16" height="24" fill="currentColor" fillOpacity="0.2" />
+          <circle cx="22" cy="18" r="1.6" fill="currentColor" />
+        </svg>
+      );
+    case "actuator":
+      return (
+        <svg viewBox="0 0 36 36" className="w-7 h-7 text-cyan-300" fill="none" stroke={stroke} strokeWidth="1.8">
+          <rect x="7" y="24" width="22" height="5" />
+          <rect x="6" y="9" width="24" height="5" fill="currentColor" fillOpacity="0.25" />
+          <line x1="18" y1="14" x2="18" y2="24" strokeDasharray="2 2" />
+        </svg>
+      );
+    case "rotor":
+      return (
+        <svg viewBox="0 0 36 36" className="w-7 h-7 text-cyan-300" fill="none" stroke={stroke} strokeWidth="1.8">
+          <circle cx="18" cy="18" r="4" fill="currentColor" fillOpacity="0.3" />
+          <line x1="5" y1="18" x2="31" y2="18" strokeWidth="2.4" />
+          <path d="M12 10a9 9 0 0 1 12 0" strokeDasharray="2 2" />
+        </svg>
+      );
+  }
+}
 
 export default function BuildCatalogDrawer({
   selectedPieceType,
@@ -63,6 +269,7 @@ export default function BuildCatalogDrawer({
   onUpdatePaint,
   onActivatePaintTool,
   onActivateLinkTool,
+  onActivateStretchTool,
   onClose,
 }: BuildCatalogDrawerProps) {
   const [activeCategory, setActiveCategory] = useState<BuildCategory>("estructuras");
@@ -83,36 +290,48 @@ export default function BuildCatalogDrawer({
   }, [activeCategory, query]);
 
   return (
-    <div className="absolute top-4 left-4 bottom-4 z-30 w-[375px] max-w-[92vw] flex flex-col rounded-2xl border border-white/15 bg-slate-950/88 backdrop-blur-xl shadow-2xl overflow-hidden">
+    <div
+      className="absolute top-3 left-3 z-30 w-[340px] max-w-[90vw] max-h-[calc(100vh-148px)] flex flex-col rounded-2xl border border-emerald-400/25 bg-[#09111c]/88 backdrop-blur-xl shadow-[0_20px_60px_rgba(0,0,0,0.65)] overflow-hidden"
+      style={{
+        backgroundImage:
+          "radial-gradient(circle at 0% 0%, rgba(16,185,129,0.12), transparent 55%)",
+      }}
+    >
       {/* Header */}
-      <div className="flex items-center justify-between px-4 py-3 border-b border-white/10">
-        <div>
-          <h2 className="text-sm font-bold text-white tracking-tight">
-            Catálogo de Construcción
-          </h2>
-          <p className="text-[11px] text-slate-400">
-            Elige piezas, muebles, mecanismos o pinta materiales
-          </p>
+      <div className="flex items-center justify-between px-4 py-2.5 border-b border-white/10 bg-white/[0.02]">
+        <div className="flex items-center gap-2">
+          <div className="h-7 w-7 rounded-lg bg-emerald-500/20 border border-emerald-400/40 flex items-center justify-center text-emerald-300">
+            <Blocks className="h-4 w-4" />
+          </div>
+          <div>
+            <h2 className="text-xs font-bold text-white uppercase tracking-wider">
+              Taller de Construcción
+            </h2>
+            <p className="text-[10px] text-slate-400">
+              25 piezas · Pintura PBR · Mecanismos
+            </p>
+          </div>
         </div>
         <button
           onClick={onClose}
-          className="rounded-lg border border-white/10 bg-white/5 hover:bg-white/15 p-1.5 text-slate-300 cursor-pointer"
-          title="Cerrar (Tab)"
+          className="rounded-lg border border-white/10 bg-white/5 hover:bg-white/15 px-2 py-1 text-[11px] font-medium text-slate-200 flex items-center gap-1 cursor-pointer"
+          title="Cerrar y bloquear ratón (Tab)"
         >
-          <X className="h-4 w-4" />
+          <span>Listo</span>
+          <X className="h-3.5 w-3.5" />
         </button>
       </div>
 
       {/* Search Bar */}
-      <div className="px-3 pt-3">
+      <div className="px-3 pt-2.5">
         <div className="relative">
-          <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400" />
+          <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-emerald-300/70" />
           <input
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Buscar muro, cama, puerta, pistón, luz..."
-            className="w-full rounded-xl border border-white/15 bg-slate-900/90 pl-8 pr-8 py-2 text-xs text-white placeholder:text-slate-400 focus:outline-none focus:border-emerald-400/60"
+            className="w-full rounded-xl border border-white/15 bg-slate-900/90 pl-8 pr-8 py-1.5 text-xs text-white placeholder:text-slate-400 focus:outline-none focus:border-emerald-400/70"
           />
           {query && (
             <button
@@ -126,7 +345,7 @@ export default function BuildCatalogDrawer({
       </div>
 
       {/* Category Tabs */}
-      <div className="grid grid-cols-4 gap-1 px-3 py-2.5 border-b border-white/10">
+      <div className="grid grid-cols-4 gap-1 px-3 py-2 border-b border-white/10">
         {CATEGORIES.map((cat) => {
           const active = !query && activeCategory === cat.id;
           return (
@@ -136,27 +355,57 @@ export default function BuildCatalogDrawer({
                 setQuery("");
                 setActiveCategory(cat.id);
               }}
-              className={`flex flex-col items-center justify-center gap-1 rounded-xl py-1.5 px-1 text-[10px] font-medium transition cursor-pointer ${
+              className={`relative flex flex-col items-center justify-center gap-0.5 rounded-xl py-1.5 px-1 text-[10px] font-medium transition cursor-pointer ${
                 active
-                  ? "bg-emerald-500/25 border border-emerald-400/50 text-emerald-100"
-                  : "border border-transparent bg-white/5 hover:bg-white/10 text-slate-300"
+                  ? "bg-emerald-500/25 border border-emerald-400/60 text-white shadow-inner"
+                  : "border border-transparent bg-white/[0.04] hover:bg-white/10 text-slate-300"
               }`}
             >
               {cat.icon}
               <span>{cat.label}</span>
+              {cat.count && (
+                <span className="text-[9px] font-mono text-slate-400">
+                  {cat.count}
+                </span>
+              )}
             </button>
           );
         })}
       </div>
 
       {/* Content */}
-      <div className="flex-1 overflow-y-auto p-3 space-y-2">
+      <div className="flex-1 overflow-y-auto p-2.5">
         {!query && activeCategory === "materiales" ? (
-          <div className="space-y-4">
-            {/* Material Selector */}
+          <div className="space-y-3.5 px-1">
+            {/* Live Material Preview Card */}
+            <div className="flex items-center justify-between rounded-xl border border-white/15 bg-slate-900/80 p-2.5">
+              <div className="flex items-center gap-2.5">
+                <div
+                  className="h-9 w-9 rounded-lg border border-white/25 shadow-inner"
+                  style={{ backgroundColor: paintColor }}
+                />
+                <div>
+                  <div className="text-xs font-semibold text-white">
+                    {MATERIAL_PRESETS.find((m) => m.id === paintMaterial)?.label} ·{" "}
+                    {FINISH_OPTIONS.find((f) => f.id === paintFinish)?.label}
+                  </div>
+                  <div className="text-[10px] text-slate-400">
+                    {PAINT_SWATCHES.find((s) => s.hex.toLowerCase() === paintColor.toLowerCase())?.name ?? paintColor}
+                  </div>
+                </div>
+              </div>
+              <button
+                onClick={onActivatePaintTool}
+                className="flex items-center gap-1 rounded-lg bg-sky-500 hover:bg-sky-400 px-2.5 py-1.5 text-[11px] font-semibold text-slate-950 cursor-pointer"
+              >
+                <Paintbrush className="h-3.5 w-3.5" />
+                <span>Pintar</span>
+              </button>
+            </div>
+
             <div>
-              <div className="text-[11px] font-semibold text-slate-200 mb-2">
-                Material de superficie
+              <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 mb-1.5">
+                Material Base
               </div>
               <div className="grid grid-cols-3 gap-1.5">
                 {MATERIAL_PRESETS.map((mat) => {
@@ -167,7 +416,7 @@ export default function BuildCatalogDrawer({
                       onClick={() =>
                         onUpdatePaint(mat.id, paintColor, paintFinish, applyToNew)
                       }
-                      className={`rounded-xl border px-2.5 py-2 text-xs font-medium transition cursor-pointer ${
+                      className={`rounded-xl border px-2 py-1.5 text-[11px] font-medium transition cursor-pointer ${
                         active
                           ? "border-sky-400/70 bg-sky-500/25 text-white"
                           : "border-white/10 bg-white/5 hover:bg-white/10 text-slate-300"
@@ -180,12 +429,11 @@ export default function BuildCatalogDrawer({
               </div>
             </div>
 
-            {/* Color Swatches */}
             <div>
-              <div className="text-[11px] font-semibold text-slate-200 mb-2">
-                Color / Tinte
+              <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 mb-1.5">
+                Paleta de Color
               </div>
-              <div className="grid grid-cols-6 gap-2">
+              <div className="grid grid-cols-6 gap-1.5">
                 {PAINT_SWATCHES.map((sw) => {
                   const active = paintColor.toLowerCase() === sw.hex.toLowerCase();
                   return (
@@ -195,7 +443,7 @@ export default function BuildCatalogDrawer({
                         onUpdatePaint(paintMaterial, sw.hex, paintFinish, applyToNew)
                       }
                       title={sw.name}
-                      className={`h-8 rounded-lg border transition cursor-pointer ${
+                      className={`h-7 rounded-lg border transition cursor-pointer ${
                         active
                           ? "border-white ring-2 ring-sky-400 scale-105"
                           : "border-white/20 hover:scale-105"
@@ -207,10 +455,9 @@ export default function BuildCatalogDrawer({
               </div>
             </div>
 
-            {/* Finish Selector */}
             <div>
-              <div className="text-[11px] font-semibold text-slate-200 mb-2">
-                Acabado
+              <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 mb-1.5">
+                Acabado PBR
               </div>
               <div className="grid grid-cols-3 gap-1.5">
                 {FINISH_OPTIONS.map((fin) => {
@@ -221,7 +468,7 @@ export default function BuildCatalogDrawer({
                       onClick={() =>
                         onUpdatePaint(paintMaterial, paintColor, fin.id, applyToNew)
                       }
-                      className={`rounded-xl border px-2 py-1.5 text-xs font-medium transition cursor-pointer ${
+                      className={`rounded-xl border px-2 py-1.5 text-[11px] font-medium transition cursor-pointer ${
                         active
                           ? "border-sky-400/70 bg-sky-500/25 text-white"
                           : "border-white/10 bg-white/5 hover:bg-white/10 text-slate-300"
@@ -234,8 +481,7 @@ export default function BuildCatalogDrawer({
               </div>
             </div>
 
-            {/* Apply to new pieces checkbox */}
-            <label className="flex items-center gap-2 rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-xs text-slate-200 cursor-pointer">
+            <label className="flex items-center gap-2 rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-[11px] text-slate-200 cursor-pointer">
               <input
                 type="checkbox"
                 checked={applyToNew}
@@ -246,30 +492,37 @@ export default function BuildCatalogDrawer({
                 }}
                 className="accent-emerald-400"
               />
-              <span>Usar este material al colocar piezas nuevas</span>
+              <span>Aplicar automáticamente al construir</span>
             </label>
-
-            <button
-              onClick={onActivatePaintTool}
-              className="flex w-full items-center justify-center gap-2 rounded-xl bg-sky-500 hover:bg-sky-400 px-4 py-2.5 text-xs font-semibold text-slate-950 shadow-lg cursor-pointer"
-            >
-              <Paintbrush className="h-4 w-4" />
-              <span>Activar Brocha de Pintura (Click en piezas)</span>
-            </button>
           </div>
         ) : (
           <>
-            {!query && activeCategory === "interactivos" && (
-              <div className="mb-2 rounded-xl border border-purple-400/30 bg-purple-500/10 p-2.5 text-[11px] text-purple-100 flex items-center justify-between gap-2">
+            {!query && activeCategory === "estructuras" && (
+              <div className="mb-2 rounded-xl border border-emerald-400/25 bg-emerald-500/10 px-2.5 py-2 text-[10px] text-emerald-100 flex items-center justify-between gap-2">
                 <span>
-                  Coloca controles (Botón/Palanca) y vincúlalos a Puertas, Focos, Actuadores o Rotores.
+                  Usa <b>Estirar (N)</b> para arrastrar filas completas de pisos o muros en la cuadrícula.
+                </span>
+                <button
+                  onClick={onActivateStretchTool}
+                  className="shrink-0 flex items-center gap-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 px-2 py-1 text-[10px] font-semibold text-slate-950 cursor-pointer"
+                >
+                  <StretchHorizontal className="h-3 w-3" />
+                  <span>Estirar</span>
+                </button>
+              </div>
+            )}
+
+            {!query && activeCategory === "interactivos" && (
+              <div className="mb-2 rounded-xl border border-purple-400/30 bg-purple-500/10 px-2.5 py-2 text-[10px] text-purple-100 flex items-center justify-between gap-2">
+                <span>
+                  Enlaza controles con Puertas, Focos, Actuadores o Rotores.
                 </span>
                 <button
                   onClick={onActivateLinkTool}
-                  className="shrink-0 flex items-center gap-1 rounded-lg bg-purple-500 hover:bg-purple-400 px-2.5 py-1 text-[11px] font-semibold text-white cursor-pointer"
+                  className="shrink-0 flex items-center gap-1 rounded-lg bg-purple-500 hover:bg-purple-400 px-2 py-1 text-[10px] font-semibold text-white cursor-pointer"
                 >
                   <Link2 className="h-3 w-3" />
-                  <span>Vincular (K)</span>
+                  <span>Vincular</span>
                 </button>
               </div>
             )}
@@ -279,42 +532,56 @@ export default function BuildCatalogDrawer({
                 No se encontraron piezas para &ldquo;{query}&rdquo;
               </div>
             ) : (
-              <div className="grid grid-cols-1 gap-1.5">
+              <div className="grid grid-cols-2 gap-1.5">
                 {filteredItems.map((item) => {
                   const active = selectedPieceType === item.type;
+                  const stretchable = STRETCHABLE_TYPES.has(item.type);
                   return (
                     <button
                       key={item.type}
                       onClick={() => onSelectPiece(item.type)}
-                      className={`flex items-start justify-between gap-2 rounded-xl border p-2.5 text-left transition cursor-pointer ${
+                      title={item.description}
+                      className={`group flex flex-col justify-between rounded-xl border p-2 text-left transition cursor-pointer ${
                         active
-                          ? "border-emerald-400/70 bg-emerald-500/20"
-                          : "border-white/10 bg-white/5 hover:bg-white/10"
+                          ? "border-emerald-400/80 bg-emerald-500/20 shadow-[0_0_15px_rgba(16,185,129,0.2)]"
+                          : "border-white/10 bg-white/[0.04] hover:bg-white/[0.09] hover:border-white/25"
                       }`}
                     >
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-1.5">
-                          <span className="text-xs font-semibold text-white">
-                            {item.label}
-                          </span>
+                      <div className="flex items-start justify-between w-full">
+                        <div className="rounded-lg bg-slate-900/75 border border-white/10 p-1.5 group-hover:scale-105 transition">
+                          <PieceBlueprintIcon type={item.type} />
+                        </div>
+                        <span className="rounded-md bg-slate-900/90 border border-white/10 px-1.5 py-0.5 text-[10px] font-mono text-amber-300">
+                          {creativeInfinite ? "∞" : item.cost}
+                        </span>
+                      </div>
+                      <div className="mt-2">
+                        <div className="text-[11px] font-semibold text-white truncate">
+                          {item.label}
+                        </div>
+                        <div className="flex items-center gap-1 mt-0.5">
+                          {stretchable && (
+                            <span className="text-[9px] text-emerald-300/90 font-medium">
+                              Estirable
+                            </span>
+                          )}
                           {item.isControlSource && (
-                            <span className="rounded bg-purple-500/30 px-1.5 py-0.5 text-[9px] font-medium text-purple-200">
+                            <span className="text-[9px] text-purple-300 font-medium">
                               Control
                             </span>
                           )}
                           {item.isControlTarget && (
-                            <span className="rounded bg-cyan-500/30 px-1.5 py-0.5 text-[9px] font-medium text-cyan-200">
+                            <span className="text-[9px] text-cyan-300 font-medium">
                               Mecanismo
                             </span>
                           )}
+                          {!stretchable && !item.isControlSource && !item.isControlTarget && (
+                            <span className="text-[9px] text-slate-400">
+                              Decoración
+                            </span>
+                          )}
                         </div>
-                        <p className="mt-0.5 text-[11px] text-slate-300/85 line-clamp-2">
-                          {item.description}
-                        </p>
                       </div>
-                      <span className="shrink-0 rounded-lg bg-slate-900/80 border border-white/10 px-2 py-0.5 text-[10px] font-mono text-amber-300">
-                        {creativeInfinite ? "∞" : `${item.cost}`}
-                      </span>
                     </button>
                   );
                 })}
@@ -325,12 +592,12 @@ export default function BuildCatalogDrawer({
       </div>
 
       {/* Footer Hint */}
-      <div className="px-4 py-2 border-t border-white/10 bg-slate-900/60 flex items-center justify-between text-[10px] text-slate-400">
+      <div className="px-3.5 py-2 border-t border-white/10 bg-slate-900/70 flex items-center justify-between text-[10px] text-slate-400">
         <span className="flex items-center gap-1">
           <Sparkles className="h-3 w-3 text-emerald-400" />
-          Asigna a tu barra rápida (1–8)
+          Clic para equipar y volver
         </span>
-        <span className="font-mono text-slate-300">Tab para cerrar</span>
+        <span className="font-mono text-slate-300">Tab</span>
       </div>
     </div>
   );

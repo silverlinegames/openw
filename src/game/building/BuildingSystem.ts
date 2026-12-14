@@ -17,7 +17,7 @@ import {
   PartBoxSpec,
 } from "./catalog";
 
-export type BuildToolMode = "place" | "paint" | "move" | "link";
+export type BuildToolMode = "place" | "paint" | "move" | "link" | "stretch";
 
 export interface SerializedPiece {
   id: string;
@@ -55,10 +55,14 @@ interface PlacedPiece {
   rotorAngle: number;
   buttonTimer: number;
   paintableMeshes: { mesh: THREE.Mesh; role: PartBoxSpec["role"] }[];
+  dropParts: { mesh: THREE.Mesh; basePos: THREE.Vector3; delay: number }[];
+  dropElapsed: number;
+  dropActive: boolean;
 }
 
 type UndoAction =
   | { kind: "place"; pieceId: string }
+  | { kind: "batchPlace"; pieceIds: string[] }
   | { kind: "delete"; snapshot: SerializedPiece }
   | {
       kind: "paint";
@@ -113,12 +117,27 @@ export class BuildingSystem {
   public paintColor = "#ffffff";
   public paintFinish: FinishType = "satin";
 
-  // Move / Link / Highlight state
+  // Move / Link / Stretch / Highlight state
   private movingPieceSnapshot: SerializedPiece | null = null;
   public linkSourceId: string | null = null;
   private highlightedPiece: PlacedPiece | null = null;
   private linkLinesGroup = new THREE.Group();
   private undoStack: UndoAction[] = [];
+
+  private stretchAnchor: {
+    pos: THREE.Vector3;
+    rotY: number;
+    rotX: number;
+    scale: number;
+    type: BuildPieceType;
+  } | null = null;
+  private stretchGhostGroup = new THREE.Group();
+  private stretchPendingTransforms: {
+    pos: THREE.Vector3;
+    rotY: number;
+    rotX: number;
+    scale: number;
+  }[] = [];
 
   private readonly tiltAngles = [0, (26 * Math.PI) / 180, Math.PI / 4, Math.PI / 2];
 
@@ -151,6 +170,7 @@ export class BuildingSystem {
     this.textures = textures;
     scene.add(this.group);
     scene.add(this.linkLinesGroup);
+    scene.add(this.stretchGhostGroup);
 
     this.ghostValidMat = new THREE.MeshStandardMaterial({
       color: 0x34d399,
@@ -175,6 +195,14 @@ export class BuildingSystem {
 
   public get isCarryingMovedPiece(): boolean {
     return this.movingPieceSnapshot !== null;
+  }
+
+  public get isStretching(): boolean {
+    return this.stretchAnchor !== null;
+  }
+
+  public get stretchCount(): number {
+    return this.stretchPendingTransforms.length;
   }
 
   public get canUndo(): boolean {
@@ -206,14 +234,33 @@ export class BuildingSystem {
   public setToolMode(mode: BuildToolMode): void {
     if (mode !== "move") this.cancelMoveIfActive();
     if (mode !== "link") this.linkSourceId = null;
+    if (mode !== "stretch") this.cancelStretch();
     this.toolMode = mode;
     this.buildMode = true;
-    if (mode === "place") {
+    if (mode === "place" || mode === "stretch") {
       this.rebuildGhost();
     } else if (this.ghostGroup) {
       this.ghostGroup.visible = false;
     }
     this.refreshLinkLines();
+  }
+
+  public cancelStretch(): void {
+    this.stretchAnchor = null;
+    this.stretchPendingTransforms = [];
+    this.clearStretchGhosts();
+  }
+
+  private clearStretchGhosts(): void {
+    while (this.stretchGhostGroup.children.length > 0) {
+      const child = this.stretchGhostGroup.children[0];
+      this.stretchGhostGroup.remove(child);
+      child.traverse((obj) => {
+        if ((obj as THREE.Mesh).isMesh) {
+          (obj as THREE.Mesh).geometry.dispose();
+        }
+      });
+    }
   }
 
   public rotateYaw(deltaDeg: number): void {
@@ -237,11 +284,13 @@ export class BuildingSystem {
     this.buildMode = !this.buildMode;
     if (!this.buildMode) {
       this.cancelMoveIfActive();
+      this.cancelStretch();
       this.linkSourceId = null;
       this.setHighlight(null);
     }
     if (this.ghostGroup) {
-      this.ghostGroup.visible = this.buildMode && this.toolMode === "place";
+      this.ghostGroup.visible =
+        this.buildMode && (this.toolMode === "place" || this.toolMode === "stretch");
     }
     this.refreshLinkLines();
   }
@@ -423,14 +472,16 @@ export class BuildingSystem {
     const hovered = this.getPieceUnderCrosshair(camera);
     this.setHighlight(hovered?.piece ?? null);
 
-    if (!this.buildMode || (this.toolMode !== "place" && this.toolMode !== "move")) {
+    if (!this.buildMode || (this.toolMode !== "place" && this.toolMode !== "move" && this.toolMode !== "stretch")) {
       if (this.ghostGroup) this.ghostGroup.visible = false;
+      this.clearStretchGhosts();
       this.currentGhostTransform = null;
       return hovered?.piece ?? null;
     }
 
     if (this.toolMode === "move" && !this.movingPieceSnapshot) {
       if (this.ghostGroup) this.ghostGroup.visible = false;
+      this.clearStretchGhosts();
       this.currentGhostTransform = null;
       return hovered?.piece ?? null;
     }
@@ -440,14 +491,22 @@ export class BuildingSystem {
       this.rebuildGhost();
     }
     if (!this.ghostGroup) return hovered?.piece ?? null;
-    this.ghostGroup.visible = true;
 
     const origin = camera.position.clone();
     const dir = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion);
-    const hit = this.physics.castRayWithNormal(origin, dir, 18);
+    const hit = this.physics.castRayWithNormal(origin, dir, 28);
 
-    const rawPoint = hit ? hit.point.clone() : origin.clone().addScaledVector(dir, 9.5);
+    const rawPoint = hit ? hit.point.clone() : origin.clone().addScaledVector(dir, 11);
     const hitPiece = hit ? this.colliderToPiece.get(hit.colliderHandle) ?? null : null;
+
+    // Handle active Stretch Mode (integer full-piece grid stretching!)
+    if (this.toolMode === "stretch" && this.stretchAnchor) {
+      this.ghostGroup.visible = false;
+      this.updateStretchGhosts(rawPoint);
+      return hovered?.piece ?? null;
+    }
+    this.clearStretchGhosts();
+    this.ghostGroup.visible = true;
 
     let targetPos = rawPoint.clone();
     let rotY = THREE.MathUtils.degToRad(this.yawDeg);
@@ -555,11 +614,180 @@ export class BuildingSystem {
       return this.handleLinkTarget(hovered.piece);
     }
 
+    if (this.toolMode === "stretch") {
+      if (!this.stretchAnchor) {
+        if (!this.currentGhostTransform) return null;
+        this.stretchAnchor = {
+          pos: this.currentGhostTransform.pos.clone(),
+          rotY: this.currentGhostTransform.rotY,
+          rotX: this.currentGhostTransform.rotX,
+          scale: this.currentGhostTransform.scale,
+          type: this.selectedDef.type,
+        };
+        return `Ancla fijada — apunta y haz clic para colocar filas completas de ${this.selectedDef.label}`;
+      }
+      return this.commitStretchPlacement();
+    }
+
     // Place mode
     if (this.placeCurrentPiece()) {
       return null;
     }
     return "Madera insuficiente — tala árboles (F) o activa ∞ (B)";
+  }
+
+  private updateStretchGhosts(aimPoint: THREE.Vector3): void {
+    const anchor = this.stretchAnchor;
+    if (!anchor) return;
+    const def = CATALOG_BY_TYPE.get(anchor.type) ?? this.selectedDef;
+    const s = anchor.scale;
+
+    // Transform delta into anchor's local yaw frame so stretching aligns strictly with the piece grid
+    const delta = aimPoint.clone().sub(anchor.pos);
+    const cosA = Math.cos(-anchor.rotY);
+    const sinA = Math.sin(-anchor.rotY);
+    const localX = delta.x * cosA + delta.z * sinA;
+    const localZ = -delta.x * sinA + delta.z * cosA;
+    const localY = delta.y;
+
+    const transforms: { pos: THREE.Vector3; rotY: number; rotX: number; scale: number }[] = [];
+    const rotVec = (lx: number, ly: number, lz: number) => {
+      const wx = lx * Math.cos(anchor.rotY) + lz * Math.sin(anchor.rotY);
+      const wz = -lx * Math.sin(anchor.rotY) + lz * Math.cos(anchor.rotY);
+      return anchor.pos.clone().add(new THREE.Vector3(wx, ly, wz));
+    };
+
+    if (anchor.type === "floor" || anchor.type === "roof") {
+      const step = 4.0 * s;
+      const nx = THREE.MathUtils.clamp(Math.round(localX / step), -6, 6);
+      const nz = THREE.MathUtils.clamp(Math.round(localZ / step), -6, 6);
+      const sx = nx >= 0 ? 1 : -1;
+      const sz = nz >= 0 ? 1 : -1;
+      for (let ix = 0; ix !== nx + sx; ix += sx) {
+        for (let iz = 0; iz !== nz + sz; iz += sz) {
+          if (transforms.length >= 49) break;
+          transforms.push({
+            pos: rotVec(ix * step, 0, iz * step),
+            rotY: anchor.rotY,
+            rotX: anchor.rotX,
+            scale: s,
+          });
+        }
+      }
+    } else if (
+      anchor.type === "wall" ||
+      anchor.type === "doorframe" ||
+      anchor.type === "window" ||
+      anchor.type === "arch" ||
+      anchor.type === "fence"
+    ) {
+      const stepX = 4.0 * s;
+      const stepY = 3.0 * s;
+      const nx = THREE.MathUtils.clamp(Math.round(localX / stepX), -9, 9);
+      const ny =
+        anchor.type === "fence"
+          ? 0
+          : THREE.MathUtils.clamp(Math.round(localY / stepY), 0, 4);
+      const sx = nx >= 0 ? 1 : -1;
+      for (let iy = 0; iy <= ny; iy++) {
+        for (let ix = 0; ix !== nx + sx; ix += sx) {
+          if (transforms.length >= 45) break;
+          transforms.push({
+            pos: rotVec(ix * stepX, iy * stepY, 0),
+            rotY: anchor.rotY,
+            rotX: anchor.rotX,
+            scale: s,
+          });
+        }
+      }
+    } else {
+      const stepX = Math.max(1.0, (def.footprint.hx * 2 || 2.0) * s);
+      const nx = THREE.MathUtils.clamp(Math.round(localX / stepX), -8, 8);
+      const sx = nx >= 0 ? 1 : -1;
+      for (let ix = 0; ix !== nx + sx; ix += sx) {
+        transforms.push({
+          pos: rotVec(ix * stepX, 0, 0),
+          rotY: anchor.rotY,
+          rotX: anchor.rotX,
+          scale: s,
+        });
+      }
+    }
+
+    this.stretchPendingTransforms = transforms;
+    const totalCost = transforms.length * def.cost;
+    const canAfford = this.creativeInfinite || this.woodCount >= totalCost;
+    const mat = canAfford ? this.ghostValidMat : this.ghostInvalidMat;
+
+    // Rebuild lightweight ghost clones matching transforms.length
+    this.clearStretchGhosts();
+    for (const tr of transforms) {
+      const g = this.buildVisualGroup(
+        def,
+        true,
+        this.selectedMaterial ?? def.defaultMaterial,
+        this.paintColor,
+        this.paintFinish
+      ).group;
+      g.position.copy(tr.pos);
+      g.rotation.set(tr.rotX, tr.rotY, 0, "YXZ");
+      g.scale.setScalar(tr.scale);
+      g.traverse((obj) => {
+        if ((obj as THREE.Mesh).isMesh) {
+          (obj as THREE.Mesh).material = mat;
+        }
+      });
+      this.stretchGhostGroup.add(g);
+    }
+  }
+
+  private commitStretchPlacement(): string {
+    const anchor = this.stretchAnchor;
+    const list = this.stretchPendingTransforms;
+    if (!anchor || list.length === 0) {
+      this.cancelStretch();
+      return "Estiramiento cancelado";
+    }
+
+    const def = CATALOG_BY_TYPE.get(anchor.type) ?? this.selectedDef;
+    const totalCost = list.length * def.cost;
+    if (!this.creativeInfinite && this.woodCount < totalCost) {
+      return `Necesitas ${totalCost} de madera para ${list.length} piezas (tienes ${this.woodCount})`;
+    }
+
+    if (!this.creativeInfinite) {
+      this.woodCount -= totalCost;
+    }
+
+    const createdIds: string[] = [];
+    list.forEach((tr, idx) => {
+      const id = `${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`;
+      createdIds.push(id);
+      this.spawnPiece(
+        {
+          id,
+          type: anchor.type,
+          pos: [tr.pos.x, tr.pos.y, tr.pos.z],
+          rotY: tr.rotY,
+          rotX: tr.rotX,
+          scale: tr.scale,
+          material: this.selectedMaterial ?? def.defaultMaterial,
+          color: this.paintColor,
+          finish: this.paintFinish,
+          active: false,
+          links: [],
+        },
+        true,
+        idx * 0.032
+      );
+    });
+
+    this.undoStack.push({ kind: "batchPlace", pieceIds: createdIds });
+    this.spawnWoodChips(anchor.pos, 10);
+    this.cancelStretch();
+    this.saveToStorage();
+    this.onStructuresChanged?.(this.getBuildFootprints());
+    return `Construidas ${createdIds.length} piezas (${def.label})`;
   }
 
   public placeCurrentPiece(): boolean {
@@ -795,6 +1023,17 @@ export class BuildingSystem {
       return "Deshecho: pieza eliminada";
     }
 
+    if (action.kind === "batchPlace") {
+      for (const id of action.pieceIds) {
+        const p = this.pieceById.get(id);
+        if (p) this.destroyPieceInstance(p, false);
+      }
+      this.saveToStorage();
+      this.refreshLinkLines();
+      this.onStructuresChanged?.(this.getBuildFootprints());
+      return `Deshecho: ${action.pieceIds.length} piezas eliminadas`;
+    }
+
     if (action.kind === "delete") {
       this.spawnPiece(action.snapshot);
       this.saveToStorage();
@@ -899,7 +1138,11 @@ export class BuildingSystem {
     }
   }
 
-  private spawnPiece(data: SerializedPiece): PlacedPiece {
+  private spawnPiece(
+    data: SerializedPiece,
+    animateDrop = true,
+    staggerDelay = 0
+  ): PlacedPiece {
     const def = CATALOG_BY_TYPE.get(data.type) ?? BUILD_CATALOG[0];
     const built = this.buildVisualGroup(
       def,
@@ -914,6 +1157,18 @@ export class BuildingSystem {
     grp.rotation.set(data.rotX, data.rotY, 0, "YXZ");
     grp.scale.setScalar(data.scale);
     this.group.add(grp);
+
+    const dropParts = built.paintableMeshes.map((pm, idx) => ({
+      mesh: pm.mesh,
+      basePos: pm.mesh.position.clone(),
+      delay: staggerDelay + idx * 0.032,
+    }));
+    if (animateDrop) {
+      for (const dp of dropParts) {
+        dp.mesh.position.y = dp.basePos.y + 1.45;
+        dp.mesh.scale.setScalar(0.55);
+      }
+    }
 
     let pointLight: THREE.PointLight | undefined;
     if (def.interactiveKind === "lamp") {
@@ -941,6 +1196,9 @@ export class BuildingSystem {
       rotorAngle: 0,
       buttonTimer: 0,
       paintableMeshes: built.paintableMeshes,
+      dropParts,
+      dropElapsed: 0,
+      dropActive: animateDrop,
     };
 
     for (const part of def.colliders) {
@@ -1389,6 +1647,38 @@ export class BuildingSystem {
   }
 
   public updateEffects(dt: number): void {
+    // Fortnite-style staggered part drop-in animation
+    const dropDur = 0.28;
+    for (const p of this.pieces) {
+      if (!p.dropActive) continue;
+      p.dropElapsed += dt;
+      let allDone = true;
+      for (const dp of p.dropParts) {
+        const localT = (p.dropElapsed - dp.delay) / dropDur;
+        if (localT < 0) {
+          allDone = false;
+          dp.mesh.position.y = dp.basePos.y + 1.45;
+          dp.mesh.scale.setScalar(0.55);
+        } else if (localT < 1) {
+          allDone = false;
+          // Crisp easeOutBack settle
+          const inv = 1 - localT;
+          const ease = 1 - inv * inv * inv;
+          const c1 = 1.70158;
+          const c3 = c1 + 1;
+          const pop = 1 + c3 * Math.pow(localT - 1, 3) + c1 * Math.pow(localT - 1, 2);
+          dp.mesh.position.y = dp.basePos.y + (1 - ease) * 1.45;
+          dp.mesh.scale.setScalar(0.55 + pop * 0.45);
+        } else {
+          dp.mesh.position.y = dp.basePos.y;
+          dp.mesh.scale.setScalar(1.0);
+        }
+      }
+      if (allDone) {
+        p.dropActive = false;
+      }
+    }
+
     this.updateMechanisms(dt);
     for (let i = this.chips.length - 1; i >= 0; i--) {
       const c = this.chips[i];
@@ -1439,19 +1729,22 @@ export class BuildingSystem {
       if (!Array.isArray(list)) return;
       for (const item of list) {
         if (item && item.type && Array.isArray(item.pos) && CATALOG_BY_TYPE.has(item.type)) {
-          this.spawnPiece({
-            id: item.id || `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-            type: item.type,
-            pos: item.pos,
-            rotY: item.rotY ?? 0,
-            rotX: item.rotX ?? 0,
-            scale: item.scale ?? 1,
-            material: item.material ?? "wood",
-            color: item.color ?? "#ffffff",
-            finish: item.finish ?? "satin",
-            active: Boolean(item.active),
-            links: Array.isArray(item.links) ? item.links : [],
-          });
+          this.spawnPiece(
+            {
+              id: item.id || `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+              type: item.type,
+              pos: item.pos,
+              rotY: item.rotY ?? 0,
+              rotX: item.rotX ?? 0,
+              scale: item.scale ?? 1,
+              material: item.material ?? "wood",
+              color: item.color ?? "#ffffff",
+              finish: item.finish ?? "satin",
+              active: Boolean(item.active),
+              links: Array.isArray(item.links) ? item.links : [],
+            },
+            false
+          );
         }
       }
       this.refreshLinkLines();

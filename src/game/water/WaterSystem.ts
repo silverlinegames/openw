@@ -26,6 +26,20 @@ export class WaterSystem {
   private mistAges: Float32Array;
   private readonly mistCount = 260;
 
+  // Dynamic interactive ripples & 3D splash droplets
+  private ripples: THREE.Vector4[] = Array.from(
+    { length: 12 },
+    () => new THREE.Vector4(0, 0, -999, 0)
+  );
+  private rippleCursor = 0;
+  private rippleElapsed = 0;
+  private splashPoints!: THREE.Points;
+  private splashPositions!: Float32Array;
+  private splashVelocities!: Float32Array;
+  private splashAges!: Float32Array;
+  private splashCursor = 0;
+  private readonly splashCount = 180;
+
   constructor(
     scene: THREE.Scene,
     textures: GameTextures,
@@ -266,7 +280,85 @@ export class WaterSystem {
     this.mistPoints.frustumCulled = false;
     this.waterfallGroup.add(this.mistPoints);
 
+    // 5. Dynamic 3D Splash Droplets for player, car, and thrown objects
+    this.splashPositions = new Float32Array(this.splashCount * 3);
+    this.splashVelocities = new Float32Array(this.splashCount * 3);
+    this.splashAges = new Float32Array(this.splashCount);
+    for (let i = 0; i < this.splashCount; i++) {
+      this.splashAges[i] = 99;
+      this.splashPositions[i * 3 + 1] = -999;
+    }
+
+    const splashGeo = new THREE.BufferGeometry();
+    splashGeo.setAttribute(
+      "position",
+      new THREE.BufferAttribute(this.splashPositions, 3)
+    );
+    splashGeo.setAttribute(
+      "aAge",
+      new THREE.BufferAttribute(this.splashAges, 1)
+    );
+    const splashMat = new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      vertexShader: /* glsl */ `
+        attribute float aAge;
+        varying float vAlpha;
+        void main() {
+          vAlpha = clamp(1.0 - aAge / 0.85, 0.0, 1.0);
+          vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+          gl_PointSize = mix(10.0, 22.0, vAlpha) * (55.0 / max(-mvPos.z, 1.0));
+          gl_Position = projectionMatrix * mvPos;
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        varying float vAlpha;
+        void main() {
+          if (vAlpha <= 0.01) discard;
+          float d = length(gl_PointCoord - 0.5) * 2.0;
+          float core = smoothstep(1.0, 0.15, d);
+          gl_FragColor = vec4(0.86, 0.95, 1.0, core * vAlpha * 0.88);
+        }
+      `,
+    });
+    this.splashPoints = new THREE.Points(splashGeo, splashMat);
+    this.splashPoints.frustumCulled = false;
+    scene.add(this.splashPoints);
+
     void LAGOON_CENTER;
+  }
+
+  /**
+   * Triggers expanding concentric water ripples + ballistic 3D water droplets at (x, z).
+   */
+  public spawnSplash(x: number, z: number, strength = 1.0): void {
+    const s = Math.max(0.25, Math.min(2.2, strength));
+    this.ripples[this.rippleCursor % this.ripples.length].set(
+      x,
+      z,
+      this.rippleElapsed,
+      s
+    );
+    this.rippleCursor++;
+
+    const count = Math.min(24, Math.round(7 + s * 9));
+    for (let k = 0; k < count; k++) {
+      const idx = this.splashCursor % this.splashCount;
+      this.splashCursor++;
+      const ang = Math.random() * Math.PI * 2;
+      const rad = Math.random() * 0.45 * s;
+      const spd = (1.1 + Math.random() * 2.6) * s;
+
+      this.splashPositions[idx * 3] = x + Math.cos(ang) * rad;
+      this.splashPositions[idx * 3 + 1] = WATER_LEVEL + 0.08;
+      this.splashPositions[idx * 3 + 2] = z + Math.sin(ang) * rad;
+
+      this.splashVelocities[idx * 3] = Math.cos(ang) * spd;
+      this.splashVelocities[idx * 3 + 1] = (2.4 + Math.random() * 2.6) * Math.sqrt(s);
+      this.splashVelocities[idx * 3 + 2] = Math.sin(ang) * spd;
+
+      this.splashAges[idx] = 0;
+    }
   }
 
   /**
@@ -282,21 +374,44 @@ export class WaterSystem {
     mat.depthWrite = false;
     mat.uniforms.uTerrainData = { value: terrainDataTexture };
     mat.uniforms.uWorldSize = { value: WORLD_SIZE };
+    mat.uniforms.uRipples = { value: this.ripples };
+    mat.uniforms.uRippleTime = { value: 0 };
 
-    mat.vertexShader = mat.vertexShader.replace(
-      "mirrorCoord = modelMatrix * vec4( position, 1.0 );",
-      /* glsl */ `
-      vec4 wPosPre = modelMatrix * vec4( position, 1.0 );
-      float waveH = sin(wPosPre.x * 0.36 + time * 1.9) * 0.075
-                  + cos(wPosPre.z * 0.44 - time * 1.55) * 0.065
-                  + sin((wPosPre.x + wPosPre.z) * 0.72 + time * 2.45) * 0.04;
-      vec3 wavePos = vec3(position.x, position.y, position.z + waveH);
-      mirrorCoord = modelMatrix * vec4( wavePos, 1.0 );
-      `
-    ).replace(
-      "vec4 mvPosition =  modelViewMatrix * vec4( position, 1.0 );",
-      "vec4 mvPosition =  modelViewMatrix * vec4( wavePos, 1.0 );"
-    );
+    mat.vertexShader = mat.vertexShader
+      .replace(
+        "uniform float time;",
+        /* glsl */ `
+        uniform float time;
+        uniform vec4 uRipples[12];
+        uniform float uRippleTime;
+        `
+      )
+      .replace(
+        "mirrorCoord = modelMatrix * vec4( position, 1.0 );",
+        /* glsl */ `
+        vec4 wPosPre = modelMatrix * vec4( position, 1.0 );
+        float rippleDisp = 0.0;
+        for (int i = 0; i < 12; i++) {
+          float age = uRippleTime - uRipples[i].z;
+          if (age >= 0.0 && age < 3.6 && uRipples[i].w > 0.01) {
+            float d = length(wPosPre.xz - uRipples[i].xy);
+            float front = age * 4.8;
+            float env = exp(-abs(d - front) * 0.72) * exp(-age * 0.95) * uRipples[i].w;
+            rippleDisp += sin((d - front) * 4.2) * env * 0.14;
+          }
+        }
+        float waveH = sin(wPosPre.x * 0.36 + time * 1.9) * 0.075
+                    + cos(wPosPre.z * 0.44 - time * 1.55) * 0.065
+                    + sin((wPosPre.x + wPosPre.z) * 0.72 + time * 2.45) * 0.04
+                    + rippleDisp;
+        vec3 wavePos = vec3(position.x, position.y, position.z + waveH);
+        mirrorCoord = modelMatrix * vec4( wavePos, 1.0 );
+        `
+      )
+      .replace(
+        "vec4 mvPosition =  modelViewMatrix * vec4( position, 1.0 );",
+        "vec4 mvPosition =  modelViewMatrix * vec4( wavePos, 1.0 );"
+      );
 
     mat.fragmentShader = mat.fragmentShader
       .replace(
@@ -305,6 +420,8 @@ export class WaterSystem {
         uniform vec3 waterColor;
         uniform sampler2D uTerrainData;
         uniform float uWorldSize;
+        uniform vec4 uRipples[12];
+        uniform float uRippleTime;
         `
       )
       .replace(
@@ -317,7 +434,23 @@ export class WaterSystem {
       )
       .replace(
         "vec3 surfaceNormal = normalize( noise.xzy * vec3( 1.5, 1.0, 1.5 ) );",
-        "vec3 surfaceNormal = normalize( noise.xzy * vec3( 2.4, 1.0, 2.4 ) );"
+        /* glsl */ `
+        vec2 rippleSlope = vec2(0.0);
+        float rippleFoam = 0.0;
+        for (int i = 0; i < 12; i++) {
+          float age = uRippleTime - uRipples[i].z;
+          if (age >= 0.0 && age < 3.8 && uRipples[i].w > 0.01) {
+            vec2 diff = worldPosition.xz - uRipples[i].xy;
+            float d = length(diff) + 0.001;
+            float front = age * 4.8;
+            float band = exp(-abs(d - front) * 0.75) * exp(-age * 0.92) * uRipples[i].w;
+            float wave = cos((d - front) * 5.4);
+            rippleSlope += (diff / d) * wave * band * 0.55;
+            rippleFoam += max(0.0, wave) * band * 0.75;
+          }
+        }
+        vec3 surfaceNormal = normalize( vec3(noise.x * 2.4 + rippleSlope.x, noise.z, noise.y * 2.4 + rippleSlope.y) );
+        `
       )
       .replace(
         "sunLight( surfaceNormal, eyeDirection, 100.0, 2.0, 0.5, diffuseLight, specularLight );",
@@ -350,17 +483,25 @@ export class WaterSystem {
           + vec3(0.08, 0.42, 0.54) * caustics * sunColor
           + vec3(0.04, 0.30, 0.44) * sunThrough * sunColor;
 
-        // Crisp crystalline shoreline & wave-crest foam
-        float shoreFoam = smoothstep(0.24, 0.02, waterDepth) * smoothstep(0.12, 0.70, noise.y * 0.5 + 0.62);
-        vec3 foamCol = mix(vec3(0.82, 0.92, 0.96), sunColor, 0.14);
+        // Crisp animated shoreline wave surge breaking against the bank + dynamic ripple foam
+        float shoreWave = sin(time * 2.7 - waterDepth * 8.5 + noise.x * 2.2) * 0.5 + 0.5;
+        float shoreBand = smoothstep(0.42, 0.02, waterDepth);
+        float shoreEdge = smoothstep(0.16, 0.015, waterDepth);
+        float shoreFoam = clamp(
+          shoreEdge * (0.55 + 0.45 * shoreWave) + shoreBand * smoothstep(0.55, 0.95, shoreWave) * 0.55,
+          0.0,
+          1.0
+        );
+        float combinedFoam = clamp(shoreFoam + clamp(rippleFoam, 0.0, 0.9), 0.0, 1.0);
+        vec3 foamCol = mix(vec3(0.84, 0.93, 0.98), sunColor, 0.14);
 
         // Deeper toned mirror reflections of sky, cliffs, trees & buildings
         vec3 cleanReflection = mix(reflectionSample * 0.84, reflectionSample * vec3(0.58, 0.78, 0.96), 0.34);
         vec3 albedo = mix(waterLit, cleanReflection, reflectance) + specularLight * 0.95;
-        albedo = mix(albedo, foamCol, shoreFoam * 0.68);
+        albedo = mix(albedo, foamCol, combinedFoam * 0.74);
 
         float outAlpha = mix(0.46, 0.95, smoothstep(0.04, 1.8, waterDepth));
-        outAlpha = max(outAlpha, shoreFoam * 0.76);
+        outAlpha = max(outAlpha, combinedFoam * 0.80);
         outAlpha = clamp(outAlpha, 0.0, 0.96);
 
         gl_FragColor = vec4( albedo, outAlpha );
@@ -385,16 +526,40 @@ export class WaterSystem {
   }
 
   public update(dt: number, elapsed: number, sunDirection: THREE.Vector3, sunColor: THREE.Color, skyColor: THREE.Color): void {
+    this.rippleElapsed = elapsed;
+
     // Update Water shader time & sun reflection direction/color
     const mu = this.mainWater.material.uniforms;
     mu["time"].value += dt * 0.55;
+    mu["uRippleTime"].value = elapsed;
     mu["sunDirection"].value.copy(sunDirection);
     mu["sunColor"].value.copy(sunColor);
 
     const uu = this.upperRiverWater.material.uniforms;
     uu["time"].value += dt * 0.85;
+    uu["uRippleTime"].value = elapsed;
     uu["sunDirection"].value.copy(sunDirection);
     uu["sunColor"].value.copy(sunColor);
+
+    // Integrate ballistic splash droplets
+    let anySplashUpdated = false;
+    for (let i = 0; i < this.splashCount; i++) {
+      if (this.splashAges[i] > 0.85) continue;
+      anySplashUpdated = true;
+      this.splashAges[i] += dt;
+      const idx = i * 3;
+      this.splashVelocities[idx + 1] -= 14.5 * dt;
+      this.splashPositions[idx] += this.splashVelocities[idx] * dt;
+      this.splashPositions[idx + 1] += this.splashVelocities[idx + 1] * dt;
+      this.splashPositions[idx + 2] += this.splashVelocities[idx + 2] * dt;
+      if (this.splashPositions[idx + 1] < WATER_LEVEL - 0.15) {
+        this.splashAges[i] = 99;
+      }
+    }
+    if (anySplashUpdated) {
+      this.splashPoints.geometry.attributes.position.needsUpdate = true;
+      this.splashPoints.geometry.attributes.aAge.needsUpdate = true;
+    }
 
     this.waterfallUniforms.uTime.value = elapsed;
     this.waterfallUniforms.uSunColor.value.copy(sunColor);
