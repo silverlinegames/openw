@@ -311,7 +311,7 @@ export class VehicleSystem {
   }
 
   private initPhysics(): void {
-    const startY = getTerrainHeight(this.spawnPos.x, this.spawnPos.z) + 1.4;
+    const startY = getTerrainHeight(this.spawnPos.x, this.spawnPos.z) + 0.68;
     const initialQuat = new THREE.Quaternion().setFromAxisAngle(
       new THREE.Vector3(0, 1, 0),
       -0.35
@@ -326,16 +326,16 @@ export class VehicleSystem {
           z: initialQuat.z,
           w: initialQuat.w,
         })
-        .setLinearDamping(0.08)
-        .setAngularDamping(1.8)
+        .setLinearDamping(0.12)
+        .setAngularDamping(3.0)
         .setCcdEnabled(true)
     );
 
-    const colDesc = this.physics.RAPIER.ColliderDesc.cuboid(0.92, 0.4, 1.88)
-      .setTranslation(0, 0.25, 0)
+    const colDesc = this.physics.RAPIER.ColliderDesc.cuboid(0.90, 0.34, 1.85)
+      .setTranslation(0, 0.32, 0)
       .setDensity(1.6)
       .setFriction(0.35)
-      .setRestitution(0.05);
+      .setRestitution(0.0);
     this.collider = this.physics.world.createCollider(colDesc, this.body);
   }
 
@@ -433,8 +433,11 @@ export class VehicleSystem {
     this.brakeLightsMat.emissiveIntensity = isBraking ? 2.4 : 0.55;
 
     const rayMax = this.restLength + this.wheelRadius;
-    const stiffness = mass * 26.0;
-    const damping = mass * 3.4;
+    const wheelMass = mass * 0.25;
+    const omega = 7.2; // Smooth off-road natural frequency (rad/s)
+    const zeta = 0.92; // Near-critically damped to prevent continuous bouncing
+    const stiffness = wheelMass * omega * omega;
+    const damping = 2.0 * zeta * wheelMass * omega;
 
     let groundedWheels = 0;
 
@@ -463,14 +466,19 @@ export class VehicleSystem {
           0,
           1
         );
-        const compVel = (compression - wheel.prevCompression) / safeDt;
         wheel.prevCompression = compression;
 
-        const suspForce = Math.max(0, stiffness * compression + damping * compVel);
-
-        // Velocity at wheel contact point
+        // Velocity at wheel contact point (continuous rigid-body velocity = zero terrain jitter)
         const r = worldMount.clone().sub(pos);
         const wheelVel = lv.clone().add(av.clone().cross(r));
+
+        const springTravel = compression * this.restLength;
+        const suspVel = wheelVel.dot(up);
+        const suspForce = clamp(
+          stiffness * springTravel - damping * suspVel,
+          0,
+          wheelMass * 19.6 * 2.6
+        );
 
         // Wheel coordinate frame (front wheels turn by steerAngle)
         const wSteer = wheel.isFront ? this.steerAngle : 0;
@@ -513,8 +521,8 @@ export class VehicleSystem {
             }
           }
         } else {
-          // Gentle rolling resistance
-          driveAccel = -longSpeed * 0.95;
+          // Gentle rolling resistance + parking hold at near-zero speed
+          driveAccel = Math.abs(longSpeed) < 0.4 ? -longSpeed * 6.0 : -longSpeed * 0.95;
         }
 
         const totalImpulse = up

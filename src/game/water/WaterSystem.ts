@@ -32,39 +32,39 @@ export class WaterSystem {
     sunDirection: THREE.Vector3,
     terrainDataTexture: THREE.DataTexture
   ) {
-    // 1. Main Lagoon + Eastern Lake + Outflow River Pure Crystal Azure Water Surface
-    const waterGeo = new THREE.PlaneGeometry(740, 740);
+    // 1. Main Lagoon + Eastern Lake + Outflow River Deep Reflective Water Surface
+    const waterGeo = new THREE.PlaneGeometry(740, 740, 140, 140);
     this.mainWater = new Water(waterGeo, {
       textureWidth: 1024,
       textureHeight: 1024,
       waterNormals: textures.waterNormal,
       sunDirection: sunDirection.clone(),
       sunColor: 0xfff5e4,
-      waterColor: 0x0b6fa4,
-      distortionScale: 1.05,
+      waterColor: 0x053452,
+      distortionScale: 1.85,
       fog: true,
     });
     this.mainWater.rotation.x = -Math.PI / 2;
     this.mainWater.position.set(55, WATER_LEVEL, 85);
-    this.mainWater.material.uniforms["size"].value = 1.85;
+    this.mainWater.material.uniforms["size"].value = 2.55;
     this.enhanceCrystalWater(this.mainWater, terrainDataTexture);
     scene.add(this.mainWater);
 
     // 2. Upper Highland River feeding the waterfall lip
-    const upperGeo = new THREE.PlaneGeometry(70, 260);
+    const upperGeo = new THREE.PlaneGeometry(70, 260, 20, 48);
     this.upperRiverWater = new Water(upperGeo, {
       textureWidth: 512,
       textureHeight: 512,
       waterNormals: textures.waterNormal,
       sunDirection: sunDirection.clone(),
       sunColor: 0xfff5e4,
-      waterColor: 0x0d78ad,
-      distortionScale: 0.9,
+      waterColor: 0x063d5e,
+      distortionScale: 1.45,
       fog: true,
     });
     this.upperRiverWater.rotation.x = -Math.PI / 2;
     this.upperRiverWater.position.set(0, UPPER_WATER_LEVEL - 0.45, -195);
-    this.upperRiverWater.material.uniforms["size"].value = 2.4;
+    this.upperRiverWater.material.uniforms["size"].value = 2.8;
     this.enhanceCrystalWater(this.upperRiverWater, terrainDataTexture);
     scene.add(this.upperRiverWater);
 
@@ -283,6 +283,21 @@ export class WaterSystem {
     mat.uniforms.uTerrainData = { value: terrainDataTexture };
     mat.uniforms.uWorldSize = { value: WORLD_SIZE };
 
+    mat.vertexShader = mat.vertexShader.replace(
+      "mirrorCoord = modelMatrix * vec4( position, 1.0 );",
+      /* glsl */ `
+      vec4 wPosPre = modelMatrix * vec4( position, 1.0 );
+      float waveH = sin(wPosPre.x * 0.36 + time * 1.9) * 0.075
+                  + cos(wPosPre.z * 0.44 - time * 1.55) * 0.065
+                  + sin((wPosPre.x + wPosPre.z) * 0.72 + time * 2.45) * 0.04;
+      vec3 wavePos = vec3(position.x, position.y, position.z + waveH);
+      mirrorCoord = modelMatrix * vec4( wavePos, 1.0 );
+      `
+    ).replace(
+      "vec4 mvPosition =  modelViewMatrix * vec4( position, 1.0 );",
+      "vec4 mvPosition =  modelViewMatrix * vec4( wavePos, 1.0 );"
+    );
+
     mat.fragmentShader = mat.fragmentShader
       .replace(
         "uniform vec3 waterColor;",
@@ -295,12 +310,18 @@ export class WaterSystem {
       .replace(
         "vec4 noise = getNoise( worldPosition.xz * size );",
         /* glsl */ `
-        vec4 noise = getNoise( worldPosition.xz * size ) * 0.72 + getNoise( worldPosition.xz * size * 3.1 + vec2(time * 0.8, -time * 0.6) ) * 0.28;
+        vec4 noise = getNoise( worldPosition.xz * size ) * 0.62
+                   + getNoise( worldPosition.xz * size * 2.7 + vec2(time * 0.9, -time * 0.7) ) * 0.26
+                   + getNoise( worldPosition.xz * size * 5.2 - vec2(time * 1.3, time * 1.1) ) * 0.12;
         `
       )
       .replace(
+        "vec3 surfaceNormal = normalize( noise.xzy * vec3( 1.5, 1.0, 1.5 ) );",
+        "vec3 surfaceNormal = normalize( noise.xzy * vec3( 2.4, 1.0, 2.4 ) );"
+      )
+      .replace(
         "sunLight( surfaceNormal, eyeDirection, 100.0, 2.0, 0.5, diffuseLight, specularLight );",
-        "sunLight( surfaceNormal, eyeDirection, 260.0, 2.25, 0.45, diffuseLight, specularLight );"
+        "sunLight( surfaceNormal, eyeDirection, 240.0, 2.35, 0.42, diffuseLight, specularLight );"
       )
       .replace(
         /float theta = max\( dot\( eyeDirection, surfaceNormal \), 0\.0 \);[\s\S]*?gl_FragColor = vec4\( outgoingLight, alpha \);/,
@@ -313,34 +334,34 @@ export class WaterSystem {
         float theta = max( dot( eyeDirection, surfaceNormal ), 0.0 );
         float rf0 = 0.04;
         float fresnel = rf0 + ( 1.0 - rf0 ) * pow( ( 1.0 - theta ), 4.0 );
-        // Rich, clear planar reflections blended with pure alpine sapphire-turquoise water
-        float reflectance = clamp(0.06 + fresnel * 0.68, 0.06, 0.72);
+        float reflectance = clamp(0.05 + fresnel * 0.64, 0.05, 0.68);
 
-        vec3 shallowCol = vec3(0.09, 0.64, 0.80);
-        vec3 deepCol = vec3(0.02, 0.24, 0.54);
-        vec3 pureBody = mix(shallowCol, deepCol, smoothstep(0.25, 3.2, waterDepth));
+        // Rich darker sapphire-teal alpine water palette
+        vec3 shallowCol = vec3(0.04, 0.34, 0.46);
+        vec3 deepCol = vec3(0.01, 0.11, 0.27);
+        vec3 pureBody = mix(shallowCol, deepCol, smoothstep(0.22, 3.0, waterDepth));
 
         // Subtle animated underwater sun caustics in clear shallows
         float causticWave = sin(worldPosition.x * 2.4 + noise.x * 4.5 + time * 1.9) * cos(worldPosition.z * 2.4 - noise.z * 4.5 - time * 1.6);
-        float caustics = pow(max(0.0, causticWave), 3.0) * (1.0 - smoothstep(0.15, 2.4, waterDepth)) * 0.35;
+        float caustics = pow(max(0.0, causticWave), 3.0) * (1.0 - smoothstep(0.15, 2.1, waterDepth)) * 0.25;
 
-        float sunThrough = pow(max(dot(-eyeDirection, sunDirection), 0.0), 3.0) * 0.32;
-        vec3 waterLit = pureBody * (0.65 + 0.45 * max(dot(surfaceNormal, sunDirection), 0.0))
-          + vec3(0.14, 0.62, 0.78) * caustics * sunColor
-          + vec3(0.08, 0.48, 0.62) * sunThrough * sunColor;
+        float sunThrough = pow(max(dot(-eyeDirection, sunDirection), 0.0), 3.0) * 0.22;
+        vec3 waterLit = pureBody * (0.52 + 0.45 * max(dot(surfaceNormal, sunDirection), 0.0))
+          + vec3(0.08, 0.42, 0.54) * caustics * sunColor
+          + vec3(0.04, 0.30, 0.44) * sunThrough * sunColor;
 
-        // Crisp crystalline shoreline foam
-        float shoreFoam = smoothstep(0.24, 0.02, waterDepth) * smoothstep(0.15, 0.72, noise.y * 0.5 + 0.62);
-        vec3 foamCol = mix(vec3(0.88, 0.96, 1.0), sunColor, 0.16);
+        // Crisp crystalline shoreline & wave-crest foam
+        float shoreFoam = smoothstep(0.24, 0.02, waterDepth) * smoothstep(0.12, 0.70, noise.y * 0.5 + 0.62);
+        vec3 foamCol = mix(vec3(0.82, 0.92, 0.96), sunColor, 0.14);
 
-        // Preserve crisp mirror reflections of sky/trees/buildings with subtle cool azure tint
-        vec3 cleanReflection = mix(reflectionSample, reflectionSample * vec3(0.76, 0.94, 1.12), 0.32);
+        // Deeper toned mirror reflections of sky, cliffs, trees & buildings
+        vec3 cleanReflection = mix(reflectionSample * 0.84, reflectionSample * vec3(0.58, 0.78, 0.96), 0.34);
         vec3 albedo = mix(waterLit, cleanReflection, reflectance) + specularLight * 0.95;
-        albedo = mix(albedo, foamCol, shoreFoam * 0.7);
+        albedo = mix(albedo, foamCol, shoreFoam * 0.68);
 
-        float outAlpha = mix(0.36, 0.92, smoothstep(0.05, 2.1, waterDepth));
+        float outAlpha = mix(0.46, 0.95, smoothstep(0.04, 1.8, waterDepth));
         outAlpha = max(outAlpha, shoreFoam * 0.76);
-        outAlpha = clamp(outAlpha, 0.0, 0.95);
+        outAlpha = clamp(outAlpha, 0.0, 0.96);
 
         gl_FragColor = vec4( albedo, outAlpha );
         `

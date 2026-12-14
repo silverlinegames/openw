@@ -1,6 +1,8 @@
 import RAPIER from "@dimforge/rapier3d-compat";
 import * as THREE from "three";
+import { BuildFootprint } from "../foliage/GrassSystem";
 import { PhysicsWorld } from "../physics/PhysicsWorld";
+import { getTerrainHeight } from "../terrain/worldData";
 import { GameTextures } from "../textures/loadTextures";
 
 export type BuildPieceType =
@@ -21,12 +23,12 @@ export interface BuildPieceDef {
 }
 
 export const BUILD_PIECES: BuildPieceDef[] = [
-  { type: "floor", label: "Piso", cost: 4, baseHeight: 0.25 },
+  { type: "floor", label: "Piso / Losa", cost: 4, baseHeight: 0.25 },
   { type: "wall", label: "Pared", cost: 4, baseHeight: 3.0 },
   { type: "doorway", label: "Puerta", cost: 4, baseHeight: 3.0 },
   { type: "window", label: "Ventana", cost: 4, baseHeight: 3.0 },
   { type: "ramp", label: "Rampa", cost: 5, baseHeight: 3.0 },
-  { type: "roof", label: "Techo", cost: 4, baseHeight: 1.8 },
+  { type: "roof", label: "Techo", cost: 4, baseHeight: 2.0 },
   { type: "pillar", label: "Pilar / Viga", cost: 2, baseHeight: 3.0 },
   { type: "block", label: "Bloque Libre", cost: 2, baseHeight: 1.0 },
 ];
@@ -66,6 +68,7 @@ export class BuildingSystem {
   public group = new THREE.Group();
   public pieces: PlacedPiece[] = [];
   public colliderToPiece = new Map<number, PlacedPiece>();
+  public onStructuresChanged?: (footprints: BuildFootprint[]) => void;
 
   // Player construction state
   public buildMode = true;
@@ -290,14 +293,17 @@ export class BuildingSystem {
       }
 
       case "roof": {
-        const pitch = 0.45; // ~26° roof pitch
+        // Exact 4.0m x 4.0m horizontal footprint: eaves at +Z (y=0.0) rising to ridge at -Z (y=2.0)
+        const pitch = Math.atan2(2.0, 4.0);
+        const slopeLen = Math.hypot(4.0, 2.0); // 4.472m
         return {
           visuals: [
-            { w: 4.1, h: 0.22, d: 4.6, offset: [0, 1.0, 0], rotX: pitch },
-            { w: 4.14, h: 0.16, d: 0.2, offset: [0, 2.0, -2.04], useTrim: true },
+            { w: 4.0, h: 0.22, d: slopeLen, offset: [0, 1.0, 0], rotX: pitch },
+            { w: 4.06, h: 0.22, d: 0.22, offset: [0, 1.98, -1.94], useTrim: true },
+            { w: 4.06, h: 0.16, d: 0.16, offset: [0, 0.04, 1.96], useTrim: true },
           ],
           colliders: [
-            { hx: 2.05, hy: 0.12, hz: 2.3, offset: [0, 1.0, 0], rotX: pitch },
+            { hx: 2.0, hy: 0.12, hz: slopeLen * 0.5, offset: [0, 1.0, 0], rotX: pitch },
           ],
         };
       }
@@ -404,11 +410,25 @@ export class BuildingSystem {
         const gridXZ = type === "block" || type === "pillar" ? 0.5 : 1.0;
         targetPos.x = Math.round(targetPos.x / gridXZ) * gridXZ;
         targetPos.z = Math.round(targetPos.z / gridXZ) * gridXZ;
-        if (hit && Math.abs(hit.normal.y) > 0.7) {
-          targetPos.y = Math.round(targetPos.y * 4) / 4;
+      }
+
+      // Ensure ground-placed pieces sit cleanly ON TOP of terrain/grass without sinking into slopes
+      if (!hitPiece) {
+        const minSurfaceY = this.getMaxTerrainUnderFootprint(
+          targetPos.x,
+          targetPos.z,
+          rotY,
+          type,
+          this.scale
+        );
+        const elevatedY = minSurfaceY + 0.06;
+        if (this.snapEnabled) {
+          targetPos.y = Math.max(targetPos.y, Math.ceil(elevatedY * 4) / 4);
         } else {
-          targetPos.y = Math.round(targetPos.y * 2) / 2;
+          targetPos.y = Math.max(targetPos.y, elevatedY);
         }
+      } else if (this.snapEnabled) {
+        targetPos.y = Math.round(targetPos.y * 4) / 4;
       }
     }
 
@@ -461,7 +481,7 @@ export class BuildingSystem {
       Math.round(this.yawDeg / 90) * (Math.PI / 2);
 
     let best: { pos: THREE.Vector3; rotY: number; dist: number } | null = null;
-    const maxSnapRadius = directHitPiece ? 3.8 : 2.6;
+    const maxSnapRadius = directHitPiece ? 4.4 : 3.2;
 
     for (const anchor of candidates) {
       if (Math.abs(anchor.data.rotX) > 0.05) continue;
@@ -551,7 +571,11 @@ export class BuildingSystem {
         );
       } else if (placingType === "roof") {
         out.push(
-          { x: 0, y: 0.25 * s, z: 0, rotY: 0, allowUserFlip: true }
+          { x: 0, y: 0.25 * s, z: 0, rotY: 0, allowUserFlip: true },
+          { x: 0, y: 0.25 * s, z: -4 * s, rotY: 0, allowUserFlip: true },
+          { x: 0, y: 0.25 * s, z: 4 * s, rotY: Math.PI, allowUserFlip: true },
+          { x: -4 * s, y: 0.25 * s, z: 0, rotY: Math.PI / 2, allowUserFlip: true },
+          { x: 4 * s, y: 0.25 * s, z: 0, rotY: -Math.PI / 2, allowUserFlip: true }
         );
       }
     } else if (isWall(anchorType)) {
@@ -564,12 +588,16 @@ export class BuildingSystem {
       } else if (placingType === "floor") {
         out.push(
           { x: 0, y: 3.0 * s, z: -1.86 * s, rotY: 0 },
-          { x: 0, y: 3.0 * s, z: 1.86 * s, rotY: 0 }
+          { x: 0, y: 3.0 * s, z: 1.86 * s, rotY: 0 },
+          { x: 0, y: 2.75 * s, z: -1.86 * s, rotY: 0 },
+          { x: 0, y: 2.75 * s, z: 1.86 * s, rotY: 0 }
         );
       } else if (placingType === "roof") {
         out.push(
           { x: 0, y: 3.0 * s, z: -1.86 * s, rotY: 0, allowUserFlip: true },
-          { x: 0, y: 3.0 * s, z: 1.86 * s, rotY: Math.PI, allowUserFlip: true }
+          { x: 0, y: 3.0 * s, z: 1.86 * s, rotY: Math.PI, allowUserFlip: true },
+          { x: 0, y: 3.0 * s, z: -1.86 * s, rotY: Math.PI, allowUserFlip: true },
+          { x: 0, y: 3.0 * s, z: 1.86 * s, rotY: 0, allowUserFlip: true }
         );
       }
     } else if (anchorType === "ramp") {
@@ -584,9 +612,29 @@ export class BuildingSystem {
     } else if (anchorType === "roof") {
       if (placingType === "roof") {
         out.push(
+          // Side-by-side continuation along roof span
           { x: 4 * s, y: 0, z: 0, rotY: 0 },
           { x: -4 * s, y: 0, z: 0, rotY: 0 },
-          { x: 0, y: 0, z: -4.08 * s, rotY: Math.PI }
+          // Gable A-frame ridge meet (opposite slope meeting cleanly at peak z=-2, y=+2)
+          { x: 0, y: 0, z: -4 * s, rotY: Math.PI },
+          // Eave-to-eave valley meet
+          { x: 0, y: 0, z: 4 * s, rotY: Math.PI },
+          // Continuous longer roof slope up or down
+          { x: 0, y: 2.0 * s, z: -4 * s, rotY: 0 },
+          { x: 0, y: -2.0 * s, z: 4 * s, rotY: 0 }
+        );
+      } else if (placingType === "floor") {
+        out.push(
+          // Flat ceiling slab ("losa") connecting smoothly at ridge top (y+2.0) or eaves (y+0.0)
+          { x: 0, y: 1.75 * s, z: -4 * s, rotY: 0 },
+          { x: 0, y: -0.25 * s, z: 4 * s, rotY: 0 },
+          { x: 4 * s, y: 0, z: 0, rotY: 0 },
+          { x: -4 * s, y: 0, z: 0, rotY: 0 }
+        );
+      } else if (isWall(placingType)) {
+        out.push(
+          { x: 0, y: -3.0 * s, z: 1.86 * s, rotY: 0 },
+          { x: 0, y: -3.0 * s, z: -1.86 * s, rotY: Math.PI }
         );
       }
     } else if (anchorType === "pillar") {
@@ -622,7 +670,67 @@ export class BuildingSystem {
     this.spawnPiece(data);
     this.spawnWoodChips(this.currentGhostTransform.pos, 8);
     this.saveToStorage();
+    this.onStructuresChanged?.(this.getBuildFootprints());
     return true;
+  }
+
+  private getFootprintHalfExtents(type: BuildPieceType): { hx: number; hz: number } {
+    switch (type) {
+      case "floor":
+      case "roof":
+      case "ramp":
+        return { hx: 2.0, hz: 2.0 };
+      case "wall":
+      case "doorway":
+      case "window":
+        return { hx: 2.0, hz: 0.25 };
+      case "pillar":
+        return { hx: 0.28, hz: 0.28 };
+      case "block":
+        return { hx: 1.0, hz: 1.0 };
+    }
+  }
+
+  private getMaxTerrainUnderFootprint(
+    cx: number,
+    cz: number,
+    rotY: number,
+    type: BuildPieceType,
+    scale: number
+  ): number {
+    const { hx, hz } = this.getFootprintHalfExtents(type);
+    const shx = hx * scale;
+    const shz = hz * scale;
+    const cosA = Math.cos(rotY);
+    const sinA = Math.sin(rotY);
+
+    let maxH = getTerrainHeight(cx, cz);
+    const corners = [
+      [-shx, -shz],
+      [shx, -shz],
+      [-shx, shz],
+      [shx, shz],
+    ];
+    for (const [lx, lz] of corners) {
+      const wx = cx + lx * cosA + lz * sinA;
+      const wz = cz - lx * sinA + lz * cosA;
+      const h = getTerrainHeight(wx, wz);
+      if (h > maxH) maxH = h;
+    }
+    return maxH;
+  }
+
+  public getBuildFootprints(): BuildFootprint[] {
+    return this.pieces.map((p) => {
+      const { hx, hz } = this.getFootprintHalfExtents(p.data.type);
+      return {
+        x: p.data.pos[0],
+        z: p.data.pos[2],
+        rotY: p.data.rotY,
+        hx: hx * p.data.scale,
+        hz: hz * p.data.scale,
+      };
+    });
   }
 
   private spawnPiece(data: SerializedPiece): PlacedPiece {
@@ -715,6 +823,7 @@ export class BuildingSystem {
       10
     );
     this.saveToStorage();
+    this.onStructuresChanged?.(this.getBuildFootprints());
     return true;
   }
 
@@ -778,6 +887,7 @@ export class BuildingSystem {
       });
     }
     this.pieces = [];
+    this.onStructuresChanged?.([]);
     try {
       localStorage.removeItem(STORAGE_KEY);
     } catch {
@@ -805,6 +915,7 @@ export class BuildingSystem {
           this.spawnPiece(item);
         }
       }
+      this.onStructuresChanged?.(this.getBuildFootprints());
     } catch {
       // ignore corrupt storage
     }

@@ -10,6 +10,16 @@ const TILE_SIZE = 36;
 const GRID_RADIUS = 1; // 3x3 tiles = 108m x 108m active grass zone around player
 const BLADES_PER_TILE = 11200; // 9 * 11200 = 100,800 taller fine 3D blades around player
 
+export interface BuildFootprint {
+  x: number;
+  z: number;
+  rotY: number;
+  hx: number;
+  hz: number;
+}
+
+const MASK_RES = 512;
+
 export class GrassSystem {
   private group = new THREE.Group();
   private tiles: {
@@ -18,12 +28,16 @@ export class GrassSystem {
     gz: number;
   }[] = [];
 
+  private buildMaskData = new Uint8Array(MASK_RES * MASK_RES);
+  private buildMaskTexture: THREE.DataTexture;
+
   private uniforms = {
     uTime: { value: 0 },
     uPlayerPos: { value: new THREE.Vector3() },
     uSunDir: { value: new THREE.Vector3(0, 1, 0) },
     uSunColor: { value: new THREE.Color(0xfff4e0) },
     uTerrainData: { value: null as THREE.DataTexture | null },
+    uBuildMask: { value: null as THREE.DataTexture | null },
     uWorldSize: { value: WORLD_SIZE },
     uWaterLevel: { value: WATER_LEVEL },
   };
@@ -31,6 +45,20 @@ export class GrassSystem {
   constructor(scene: THREE.Scene, terrainDataTexture: THREE.DataTexture) {
     scene.add(this.group);
     this.uniforms.uTerrainData.value = terrainDataTexture;
+
+    this.buildMaskTexture = new THREE.DataTexture(
+      this.buildMaskData,
+      MASK_RES,
+      MASK_RES,
+      THREE.RedFormat,
+      THREE.UnsignedByteType
+    );
+    this.buildMaskTexture.magFilter = THREE.LinearFilter;
+    this.buildMaskTexture.minFilter = THREE.LinearFilter;
+    this.buildMaskTexture.wrapS = THREE.ClampToEdgeWrapping;
+    this.buildMaskTexture.wrapT = THREE.ClampToEdgeWrapping;
+    this.buildMaskTexture.needsUpdate = true;
+    this.uniforms.uBuildMask.value = this.buildMaskTexture;
 
     // 2. Build a crisp 3-segment tapered 3D grass blade geometry (7 vertices, 5 triangles)
     const bladeGeo = this.createGrassBladeGeometry();
@@ -49,6 +77,7 @@ export class GrassSystem {
       shader.uniforms.uSunDir = this.uniforms.uSunDir;
       shader.uniforms.uSunColor = this.uniforms.uSunColor;
       shader.uniforms.uTerrainData = this.uniforms.uTerrainData;
+      shader.uniforms.uBuildMask = this.uniforms.uBuildMask;
       shader.uniforms.uWorldSize = this.uniforms.uWorldSize;
       shader.uniforms.uWaterLevel = this.uniforms.uWaterLevel;
 
@@ -60,6 +89,7 @@ export class GrassSystem {
           uniform float uTime;
           uniform vec3 uPlayerPos;
           uniform sampler2D uTerrainData;
+          uniform sampler2D uBuildMask;
           uniform float uWorldSize;
           uniform float uWaterLevel;
 
@@ -101,7 +131,9 @@ export class GrassSystem {
           float hRand = hash12(floor(bladeXZ * 5.0));
           float hRand2 = hash12(floor(bladeXZ * 5.0) + 17.3);
 
-          // Hide blades underwater, on steep rocky cliffs, or far outside grass biomes
+          // Hide blades underwater, on steep rocky cliffs, outside grass biomes, or under buildings
+          float buildMask = texture2D(uBuildMask, clamp(terrainUV, 0.001, 0.999)).r;
+          float validBuild = 1.0 - smoothstep(0.05, 0.42, buildMask);
           float validHeight = smoothstep(uWaterLevel + 0.18, uWaterLevel + 0.85, groundY);
           float validSlope = smoothstep(0.79, 0.90, slopeY);
           float validBiome = smoothstep(0.24, 0.52, grassWeight);
@@ -110,7 +142,7 @@ export class GrassSystem {
           float distToPlayer = length(bladeXZ - uPlayerPos.xz);
           float distFade = 1.0 - smoothstep(42.0, 54.0, distToPlayer);
 
-          float bladeScale = validHeight * validSlope * validBiome * distFade;
+          float bladeScale = validHeight * validSlope * validBiome * validBuild * distFade;
           // Thin out slightly on sparse patches
           if (hRand > grassWeight * 1.15 + 0.12) bladeScale = 0.0;
 
@@ -289,6 +321,43 @@ export class GrassSystem {
     geo.setAttribute("normal", new THREE.BufferAttribute(normals, 3));
     geo.setIndex(indices);
     return geo;
+  }
+
+  /**
+   * Rasterizes all player-built structures into the 512x512 GPU build mask
+   * so 3D grass never pokes through floors, walls, ramps, or foundations.
+   */
+  public syncBuildMask(footprints: BuildFootprint[]): void {
+    this.buildMaskData.fill(0);
+    const texelSize = WORLD_SIZE / MASK_RES;
+    const margin = 0.65;
+
+    for (const fp of footprints) {
+      const hx = fp.hx + margin;
+      const hz = fp.hz + margin;
+      const cosA = Math.cos(-fp.rotY);
+      const sinA = Math.sin(-fp.rotY);
+      const boundR = Math.hypot(hx, hz) + texelSize;
+
+      const minI = Math.max(0, Math.floor(((fp.x - boundR) / WORLD_SIZE + 0.5) * MASK_RES));
+      const maxI = Math.min(MASK_RES - 1, Math.ceil(((fp.x + boundR) / WORLD_SIZE + 0.5) * MASK_RES));
+      const minJ = Math.max(0, Math.floor(((fp.z - boundR) / WORLD_SIZE + 0.5) * MASK_RES));
+      const maxJ = Math.min(MASK_RES - 1, Math.ceil(((fp.z + boundR) / WORLD_SIZE + 0.5) * MASK_RES));
+
+      for (let j = minJ; j <= maxJ; j++) {
+        const wz = (j / (MASK_RES - 1) - 0.5) * WORLD_SIZE - fp.z;
+        for (let i = minI; i <= maxI; i++) {
+          const wx = (i / (MASK_RES - 1) - 0.5) * WORLD_SIZE - fp.x;
+          const lx = wx * cosA - wz * sinA;
+          const lz = wx * sinA + wz * cosA;
+          if (Math.abs(lx) <= hx && Math.abs(lz) <= hz) {
+            this.buildMaskData[j * MASK_RES + i] = 255;
+          }
+        }
+      }
+    }
+
+    this.buildMaskTexture.needsUpdate = true;
   }
 
   public update(

@@ -169,6 +169,9 @@ export class GameEngine {
     if (this.disposed) return;
 
     this.building = new BuildingSystem(this.scene, this.physics, textures);
+    this.building.onStructuresChanged = (footprints) => {
+      this.grassSystem.syncBuildMask(footprints);
+    };
     this.building.loadFromStorage();
     this.vehicle = new VehicleSystem(this.scene, this.physics);
 
