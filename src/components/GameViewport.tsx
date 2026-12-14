@@ -5,21 +5,28 @@ import {
   Axe,
   Box,
   Car,
+  Copy,
   Eye,
   Grid,
   Hammer,
   Infinity as InfinityIcon,
   Layers,
+  LayoutGrid,
   Lightbulb,
+  Link2,
   Mountain,
+  Move,
+  Paintbrush,
   Play,
   RotateCw,
   Sun,
   Trash2,
+  Undo2,
   Waves,
 } from "lucide-react";
-import { BUILD_PIECES } from "@/game/building/BuildingSystem";
+import { CATALOG_BY_TYPE, DEFAULT_HOTBAR } from "@/game/building/catalog";
 import { GameEngine, HudSnapshot } from "@/game/engine/GameEngine";
+import BuildCatalogDrawer from "./BuildCatalogDrawer";
 
 const INITIAL_HUD: HudSnapshot = {
   fps: 60,
@@ -32,9 +39,19 @@ const INITIAL_HUD: HudSnapshot = {
   pointerLocked: false,
   isPlaying: false,
   buildMode: true,
-  selectedPieceIndex: 0,
+  toolMode: "place",
   selectedPieceType: "floor",
-  woodCount: 120,
+  hotbarTypes: [...DEFAULT_HOTBAR],
+  hotbarIndex: 0,
+  selectedMaterial: null,
+  paintMaterial: "wood",
+  paintColor: "#ffffff",
+  paintFinish: "satin",
+  canUndo: false,
+  isCarryingMovedPiece: false,
+  linkSourceActive: false,
+  catalogOpen: false,
+  woodCount: 150,
   creativeInfinite: false,
   snapEnabled: true,
   yawDeg: 0,
@@ -43,6 +60,7 @@ const INITIAL_HUD: HudSnapshot = {
   builtCount: 0,
   targetingTree: false,
   targetingBuiltPiece: false,
+  targetingInteractiveLabel: null,
   actionToast: null,
   inVehicle: false,
   nearVehicle: false,
@@ -99,13 +117,15 @@ export default function GameViewport() {
     engineRef.current?.setSunConfig({ elevationDeg: elev, azimuthDeg: azim });
   };
 
+  const activeDef = CATALOG_BY_TYPE.get(hud.selectedPieceType);
+
   return (
     <div className="relative w-screen h-screen overflow-hidden bg-[#0b131e]">
       {/* WebGL Canvas Container */}
       <div ref={mountRef} className="w-full h-full cursor-crosshair" />
 
-      {/* Top-Left Telemetry */}
-      {!loading && !errorMsg && (
+      {/* Top-Left Telemetry (hidden when Catalog Drawer covers left side) */}
+      {!loading && !errorMsg && !hud.catalogOpen && (
         <div className="pointer-events-none absolute top-4 left-4 flex flex-col gap-2">
           <div className="rounded-xl border border-white/15 bg-slate-950/55 px-4 py-2.5 backdrop-blur-md shadow-lg">
             <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-emerald-300">
@@ -153,24 +173,53 @@ export default function GameViewport() {
               <span className="text-slate-200">{hud.builtCount} piezas</span>
             </div>
             <div className="mt-1 flex items-center justify-end gap-2.5 text-[11px] text-slate-200/85 font-mono">
-              <span>{hud.snapEnabled ? "Snap: Cuadrícula" : "Snap: Libre"}</span>
+              <span>{hud.snapEnabled ? "Snap: Auto" : "Snap: Libre"}</span>
               <span>Rot {hud.yawDeg}°</span>
               <span>Inc {hud.tiltDeg}°</span>
               <span>Esc {hud.scale.toFixed(1)}x</span>
             </div>
-            <div className="mt-1 flex items-center justify-end gap-1.5 text-[11px] text-slate-300/80">
-              <Eye className="h-3 w-3" />
-              <span>
-                Vista: {hud.cameraMode === "third" ? "3ª Persona" : "1ª Persona"} (V)
+            <div className="mt-1 flex items-center justify-end gap-2 text-[11px] text-slate-300/80">
+              <span className="text-emerald-300/90 font-medium">
+                {activeDef?.label ?? hud.selectedPieceType}
+              </span>
+              <span>·</span>
+              <span className="flex items-center gap-1">
+                <Eye className="h-3 w-3" />
+                {hud.cameraMode === "third" ? "3ª" : "1ª"} (V)
               </span>
             </div>
           </div>
         </div>
       )}
 
+      {/* Categorized Build Catalog & Paint Drawer (Tab) */}
+      {!loading && hud.isPlaying && hud.catalogOpen && !hud.inVehicle && (
+        <BuildCatalogDrawer
+          selectedPieceType={hud.selectedPieceType}
+          selectedMaterial={hud.selectedMaterial}
+          paintMaterial={hud.paintMaterial}
+          paintColor={hud.paintColor}
+          paintFinish={hud.paintFinish}
+          creativeInfinite={hud.creativeInfinite}
+          onSelectPiece={(type) => engineRef.current?.selectCatalogPiece(type)}
+          onUpdatePaint={(mat, col, fin, apply) =>
+            engineRef.current?.setPaintConfig(mat, col, fin, apply)
+          }
+          onActivatePaintTool={() => {
+            engineRef.current?.setToolMode("paint");
+            engineRef.current?.toggleCatalog();
+          }}
+          onActivateLinkTool={() => {
+            engineRef.current?.setToolMode("link");
+            engineRef.current?.toggleCatalog();
+          }}
+          onClose={() => engineRef.current?.toggleCatalog()}
+        />
+      )}
+
       {/* Action / Resource Toast */}
       {hud.actionToast && (
-        <div className="pointer-events-none absolute top-20 left-1/2 -translate-x-1/2">
+        <div className="pointer-events-none absolute top-20 left-1/2 -translate-x-1/2 z-20">
           <div className="flex items-center gap-2 rounded-full border border-emerald-300/40 bg-slate-950/75 px-4 py-1.5 backdrop-blur-md shadow-xl">
             <Box className="h-3.5 w-3.5 text-emerald-300" />
             <span className="text-xs font-medium text-emerald-100">
@@ -181,11 +230,13 @@ export default function GameViewport() {
       )}
 
       {/* Context Prompt under Crosshair (walking only) */}
-      {!loading && hud.isPlaying && !hud.inVehicle && (
+      {!loading && hud.isPlaying && !hud.inVehicle && !hud.catalogOpen && (
         <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center">
           <div
             className={`h-2 w-2 rounded-full border border-black/50 ${
-              hud.targetingTree
+              hud.targetingInteractiveLabel
+                ? "bg-emerald-300 scale-125"
+                : hud.targetingTree
                 ? "bg-amber-300 scale-125"
                 : hud.targetingBuiltPiece
                 ? "bg-cyan-300 scale-125"
@@ -198,16 +249,34 @@ export default function GameViewport() {
               <span>[H] Conducir Todoterreno 4x4</span>
             </span>
           )}
-          {!hud.nearVehicle && hud.targetingTree && (
+          {!hud.nearVehicle && hud.targetingInteractiveLabel && (
+            <span className="mt-3 rounded-full bg-slate-950/75 px-3 py-0.5 text-[11px] text-emerald-200 border border-emerald-400/40">
+              {hud.targetingInteractiveLabel} · [K] Vincular
+            </span>
+          )}
+          {!hud.nearVehicle && !hud.targetingInteractiveLabel && hud.targetingTree && (
             <span className="mt-3 rounded-full bg-slate-950/70 px-2.5 py-0.5 text-[11px] text-amber-200 border border-amber-300/30">
               [F] Talar árbol (+Madera)
             </span>
           )}
-          {!hud.nearVehicle && !hud.targetingTree && hud.targetingBuiltPiece && (
-            <span className="mt-3 rounded-full bg-slate-950/70 px-2.5 py-0.5 text-[11px] text-cyan-200 border border-cyan-300/30">
-              [Click Der / X] Quitar pieza
-            </span>
-          )}
+          {!hud.nearVehicle &&
+            !hud.targetingInteractiveLabel &&
+            !hud.targetingTree &&
+            hud.targetingBuiltPiece && (
+              <span className="mt-3 rounded-full bg-slate-950/70 px-2.5 py-0.5 text-[11px] text-cyan-200 border border-cyan-300/30">
+                {hud.toolMode === "paint"
+                  ? "[Click Izq] Pintar pieza"
+                  : hud.toolMode === "move"
+                  ? hud.isCarryingMovedPiece
+                    ? "[Click Izq] Soltar aquí"
+                    : "[Click Izq] Recoger para mover"
+                  : hud.toolMode === "link"
+                  ? hud.linkSourceActive
+                    ? "[Click Izq / K] Vincular destino"
+                    : "[Click Izq / K] Elegir control origen"
+                  : "[Click Der / X] Quitar · [M] Mover · [U] Duplicar"}
+              </span>
+            )}
         </div>
       )}
 
@@ -262,21 +331,90 @@ export default function GameViewport() {
         </div>
       )}
 
-      {/* Bottom Building Hotbar & Transform Pills (walking only) */}
+      {/* Bottom Building Hotbar & Tools (walking only) */}
       {!loading && hud.isPlaying && !hud.inVehicle && (
-        <div className="absolute bottom-3 left-1/2 -translate-x-1/2 flex flex-col items-center gap-2 max-w-[96vw]">
-          {/* Quick Transform & Mode Pills */}
-          <div className="flex flex-wrap items-center justify-center gap-1.5">
+        <div className="absolute bottom-3 left-1/2 -translate-x-1/2 flex flex-col items-center gap-1.5 max-w-[96vw]">
+          {/* Tool Mode & Action Pills */}
+          <div className="flex flex-wrap items-center justify-center gap-1">
             <button
-              onClick={() => engineRef.current?.toggleBuildMode()}
+              onClick={() => engineRef.current?.toggleCatalog()}
+              className={`flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold backdrop-blur-md transition cursor-pointer ${
+                hud.catalogOpen
+                  ? "border-emerald-300 bg-emerald-500 text-slate-950"
+                  : "border-emerald-400/50 bg-emerald-500/25 hover:bg-emerald-500/35 text-emerald-100"
+              }`}
+            >
+              <LayoutGrid className="h-3 w-3" />
+              <span>Catálogo (Tab)</span>
+            </button>
+
+            <button
+              onClick={() => engineRef.current?.setToolMode("place")}
               className={`flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-medium backdrop-blur-md transition cursor-pointer ${
-                hud.buildMode
-                  ? "border-emerald-400/50 bg-emerald-500/25 text-emerald-100"
+                hud.buildMode && hud.toolMode === "place"
+                  ? "border-emerald-400/60 bg-emerald-500/25 text-emerald-100"
                   : "border-white/15 bg-slate-950/60 text-slate-200"
               }`}
             >
               <Hammer className="h-3 w-3" />
-              <span>{hud.buildMode ? "Construir (Q)" : "Explorar (Q)"}</span>
+              <span>Colocar</span>
+            </button>
+
+            <button
+              onClick={() => engineRef.current?.setToolMode("paint")}
+              className={`flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-medium backdrop-blur-md transition cursor-pointer ${
+                hud.buildMode && hud.toolMode === "paint"
+                  ? "border-sky-400/60 bg-sky-500/25 text-sky-100"
+                  : "border-white/15 bg-slate-950/60 text-slate-200"
+              }`}
+            >
+              <Paintbrush className="h-3 w-3" />
+              <span>Pintar</span>
+            </button>
+
+            <button
+              onClick={() => engineRef.current?.setToolMode("move")}
+              className={`flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-medium backdrop-blur-md transition cursor-pointer ${
+                hud.buildMode && hud.toolMode === "move"
+                  ? "border-amber-400/60 bg-amber-500/25 text-amber-100"
+                  : "border-white/15 bg-slate-950/60 text-slate-200"
+              }`}
+            >
+              <Move className="h-3 w-3" />
+              <span>Mover (M)</span>
+            </button>
+
+            <button
+              onClick={() => engineRef.current?.setToolMode("link")}
+              className={`flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-medium backdrop-blur-md transition cursor-pointer ${
+                hud.buildMode && hud.toolMode === "link"
+                  ? "border-purple-400/60 bg-purple-500/25 text-purple-100"
+                  : "border-white/15 bg-slate-950/60 text-slate-200"
+              }`}
+            >
+              <Link2 className="h-3 w-3" />
+              <span>Vincular (K)</span>
+            </button>
+
+            <button
+              onClick={() => engineRef.current?.undo()}
+              disabled={!hud.canUndo}
+              className={`flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] backdrop-blur-md cursor-pointer ${
+                hud.canUndo
+                  ? "border-white/20 bg-slate-950/65 hover:bg-slate-900/85 text-white"
+                  : "border-white/5 bg-slate-950/35 text-slate-500 cursor-not-allowed"
+              }`}
+            >
+              <Undo2 className="h-3 w-3" />
+              <span>Deshacer (Z)</span>
+            </button>
+
+            <button
+              onClick={() => engineRef.current?.duplicateTargeted()}
+              className="flex items-center gap-1 rounded-full border border-white/15 bg-slate-950/60 hover:bg-slate-900/80 px-2.5 py-1 text-[11px] text-slate-200 backdrop-blur-md cursor-pointer"
+            >
+              <Copy className="h-3 w-3 text-cyan-300" />
+              <span>Duplicar (U)</span>
             </button>
 
             <button
@@ -284,7 +422,7 @@ export default function GameViewport() {
               className="flex items-center gap-1 rounded-full border border-white/15 bg-slate-950/60 hover:bg-slate-900/80 px-2.5 py-1 text-[11px] text-slate-200 backdrop-blur-md cursor-pointer"
             >
               <Grid className="h-3 w-3 text-cyan-300" />
-              <span>{hud.snapEnabled ? "Cuadrícula (G)" : "Libre (G)"}</span>
+              <span>{hud.snapEnabled ? "Snap (G)" : "Libre (G)"}</span>
             </button>
 
             <button
@@ -312,7 +450,7 @@ export default function GameViewport() {
               }`}
             >
               <InfinityIcon className="h-3 w-3" />
-              <span>Madera ∞ (B)</span>
+              <span>∞ (B)</span>
             </button>
 
             {!hud.pointerLocked && (
@@ -321,20 +459,25 @@ export default function GameViewport() {
                 className="flex items-center gap-1 rounded-full border border-amber-300/30 bg-slate-950/70 hover:bg-slate-900/85 px-2.5 py-1 text-[11px] text-amber-200 backdrop-blur-md cursor-pointer"
               >
                 <Sun className="h-3 w-3" />
-                <span>Menú / Sol (P)</span>
+                <span>Sol (P)</span>
               </button>
             )}
           </div>
 
-          {/* 8-Slot Wooden Shape Hotbar */}
+          {/* 8-Slot Quick-Access Hotbar */}
           <div className="flex items-center gap-1 rounded-2xl border border-white/15 bg-slate-950/70 p-1.5 backdrop-blur-xl shadow-2xl overflow-x-auto">
-            {BUILD_PIECES.map((piece, idx) => {
-              const active = hud.buildMode && hud.selectedPieceIndex === idx;
+            {hud.hotbarTypes.map((type, idx) => {
+              const piece = CATALOG_BY_TYPE.get(type);
+              if (!piece) return null;
+              const active =
+                hud.buildMode &&
+                hud.toolMode === "place" &&
+                hud.hotbarIndex === idx;
               return (
                 <button
-                  key={piece.type}
+                  key={`${type}_${idx}`}
                   onClick={() => engineRef.current?.selectBuildPiece(idx)}
-                  className={`flex flex-col items-center rounded-xl px-2.5 py-1.5 min-w-[68px] transition cursor-pointer ${
+                  className={`flex flex-col items-center rounded-xl px-2.5 py-1.5 min-w-[74px] transition cursor-pointer ${
                     active
                       ? "bg-emerald-500/30 border border-emerald-400/60 text-white shadow-inner"
                       : "border border-transparent hover:bg-white/10 text-slate-300"
@@ -356,7 +499,7 @@ export default function GameViewport() {
           </div>
 
           <div className="pointer-events-none text-[10px] text-slate-200/80 bg-slate-950/45 rounded-full px-3 py-0.5 backdrop-blur-sm whitespace-nowrap">
-            Click Izq Colocar · Click Der / X Quitar · [ / ] Escalar · F Talar · H Subir al coche · WASD Mover
+            Tab Catálogo · Click Izq Usar/Colocar · Click Der/X Borrar · [/] Escalar · F Activar/Talar · H Coche · Z Deshacer
           </div>
         </div>
       )}
@@ -371,7 +514,7 @@ export default function GameViewport() {
                   Terra Viva
                 </h1>
                 <p className="text-xs text-slate-300 mt-0.5">
-                  Mundo Abierto 840m · Construcción Libre · Físicas Rapier3D
+                  Mundo Abierto 840m · Construcción Libre · Mecanismos · 4x4
                 </p>
               </div>
               <span className="rounded-full bg-emerald-500/20 border border-emerald-400/30 px-2.5 py-1 text-[11px] font-medium text-emerald-300">
@@ -457,14 +600,12 @@ export default function GameViewport() {
 
             {/* Controls Reference */}
             <div className="mt-4 grid grid-cols-2 gap-x-4 gap-y-1.5 text-[11px] text-slate-300">
-              <div><span className="font-mono text-white">1 – 8</span> — Elegir pieza</div>
-              <div><span className="font-mono text-white">Click Izq</span> — Construir</div>
-              <div><span className="font-mono text-white">R / T</span> — Rotar / Inclinar</div>
-              <div><span className="font-mono text-white">[ / ]</span> — Escalar tamaño</div>
-              <div><span className="font-mono text-white">G</span> — Auto-Snap / Libre</div>
-              <div><span className="font-mono text-white">F</span> — Talar árbol (+Madera)</div>
-              <div><span className="font-mono text-white">H</span> — Subir / Bajar del coche</div>
-              <div><span className="font-mono text-white">V / L</span> — Cámara / Luces 4x4</div>
+              <div><span className="font-mono text-white">Tab</span> — Catálogo y Pintura</div>
+              <div><span className="font-mono text-white">1 – 8</span> — Barra rápida</div>
+              <div><span className="font-mono text-white">M / U / Z</span> — Mover / Duplicar / Undo</div>
+              <div><span className="font-mono text-white">K / F</span> — Vincular / Activar</div>
+              <div><span className="font-mono text-white">R / T / [ ]</span> — Rotar / Inclinar / Escala</div>
+              <div><span className="font-mono text-white">H / V</span> — Coche 4x4 / Cámara</div>
             </div>
           </div>
         </div>
@@ -475,7 +616,7 @@ export default function GameViewport() {
         <div className="absolute inset-0 flex flex-col items-center justify-center bg-[#0b131e] text-white">
           <div className="h-10 w-10 animate-spin rounded-full border-2 border-emerald-400 border-t-transparent" />
           <p className="mt-4 text-sm font-medium text-slate-200">
-            Generando mundo abierto de 840m, físicas Rapier3D y pasto procedural...
+            Generando mundo abierto de 840m, físicas Rapier3D y catálogo modular...
           </p>
         </div>
       )}

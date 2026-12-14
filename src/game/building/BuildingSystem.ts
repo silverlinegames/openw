@@ -4,57 +4,78 @@ import { BuildFootprint } from "../foliage/GrassSystem";
 import { PhysicsWorld } from "../physics/PhysicsWorld";
 import { getTerrainHeight } from "../terrain/worldData";
 import { GameTextures } from "../textures/loadTextures";
+import {
+  BUILD_CATALOG,
+  BuildPieceDef,
+  BuildPieceType,
+  CATALOG_BY_TYPE,
+  DEFAULT_HOTBAR,
+  FINISH_OPTIONS,
+  FinishType,
+  MATERIAL_PRESETS,
+  MaterialId,
+  PartBoxSpec,
+} from "./catalog";
 
-export type BuildPieceType =
-  | "floor"
-  | "wall"
-  | "doorway"
-  | "window"
-  | "ramp"
-  | "roof"
-  | "pillar"
-  | "block";
-
-export interface BuildPieceDef {
-  type: BuildPieceType;
-  label: string;
-  cost: number;
-  baseHeight: number;
-}
-
-export const BUILD_PIECES: BuildPieceDef[] = [
-  { type: "floor", label: "Piso / Losa", cost: 4, baseHeight: 0.25 },
-  { type: "wall", label: "Pared", cost: 4, baseHeight: 3.0 },
-  { type: "doorway", label: "Puerta", cost: 4, baseHeight: 3.0 },
-  { type: "window", label: "Ventana", cost: 4, baseHeight: 3.0 },
-  { type: "ramp", label: "Rampa", cost: 5, baseHeight: 3.0 },
-  { type: "roof", label: "Techo", cost: 4, baseHeight: 2.0 },
-  { type: "pillar", label: "Pilar / Viga", cost: 2, baseHeight: 3.0 },
-  { type: "block", label: "Bloque Libre", cost: 2, baseHeight: 1.0 },
-];
-
-interface ColliderBoxPart {
-  hx: number;
-  hy: number;
-  hz: number;
-  offset: [number, number, number];
-  rotX?: number;
-}
+export type BuildToolMode = "place" | "paint" | "move" | "link";
 
 export interface SerializedPiece {
+  id: string;
   type: BuildPieceType;
   pos: [number, number, number];
   rotY: number;
   rotX: number;
   scale: number;
+  material: MaterialId;
+  color: string;
+  finish: FinishType;
+  active: boolean;
+  links: string[];
+}
+
+interface ColliderPartBinding {
+  collider: RAPIER.Collider;
+  localOffset: [number, number, number];
+  localRotX: number;
+  hx: number;
+  hy: number;
+  hz: number;
+  moving: boolean;
 }
 
 interface PlacedPiece {
   id: string;
   data: SerializedPiece;
   group: THREE.Group;
-  colliders: RAPIER.Collider[];
+  colliders: ColliderPartBinding[];
+  movingMeshes: { mesh: THREE.Mesh; basePos: THREE.Vector3; baseRot: THREE.Euler }[];
+  glowMeshes: THREE.Mesh[];
+  pointLight?: THREE.PointLight;
+  animProgress: number; // 0..1 smooth state for doors, levers, actuators
+  rotorAngle: number;
+  buttonTimer: number;
+  paintableMeshes: { mesh: THREE.Mesh; role: PartBoxSpec["role"] }[];
 }
+
+type UndoAction =
+  | { kind: "place"; pieceId: string }
+  | { kind: "delete"; snapshot: SerializedPiece }
+  | {
+      kind: "paint";
+      pieceId: string;
+      prevMaterial: MaterialId;
+      prevColor: string;
+      prevFinish: FinishType;
+    }
+  | {
+      kind: "move";
+      pieceId: string;
+      prevPos: [number, number, number];
+      prevRotY: number;
+      prevRotX: number;
+      prevScale: number;
+    }
+  | { kind: "link"; sourceId: string; targetId: string; added: boolean };
 
 interface WoodChip {
   mesh: THREE.Mesh;
@@ -62,31 +83,48 @@ interface WoodChip {
   age: number;
 }
 
-const STORAGE_KEY = "terra-viva-builds-v2";
+const STORAGE_KEY = "terra-viva-builds-v3";
 
 export class BuildingSystem {
   public group = new THREE.Group();
   public pieces: PlacedPiece[] = [];
+  public pieceById = new Map<string, PlacedPiece>();
   public colliderToPiece = new Map<number, PlacedPiece>();
   public onStructuresChanged?: (footprints: BuildFootprint[]) => void;
 
   // Player construction state
   public buildMode = true;
-  public selectedIndex = 0;
+  public toolMode: BuildToolMode = "place";
+  public selectedType: BuildPieceType = "floor";
+  public hotbarTypes: BuildPieceType[] = [...DEFAULT_HOTBAR];
+  public hotbarIndex = 0;
+
   public snapEnabled = true;
   public creativeInfinite = false;
-  public woodCount = 120;
+  public woodCount = 150;
 
   public yawDeg = 0;
-  public tiltIndex = 0; // Cycles 0°, 26°, 45°, 90° (great for beams, roofs, custom ramps!)
+  public tiltIndex = 0;
   public scale = 1.0;
+
+  // Paint & Material selection
+  public selectedMaterial: MaterialId | null = null; // null = use piece default
+  public paintMaterial: MaterialId = "wood";
+  public paintColor = "#ffffff";
+  public paintFinish: FinishType = "satin";
+
+  // Move / Link / Highlight state
+  private movingPieceSnapshot: SerializedPiece | null = null;
+  public linkSourceId: string | null = null;
+  private highlightedPiece: PlacedPiece | null = null;
+  private linkLinesGroup = new THREE.Group();
+  private undoStack: UndoAction[] = [];
 
   private readonly tiltAngles = [0, (26 * Math.PI) / 180, Math.PI / 4, Math.PI / 2];
 
   private scene: THREE.Scene;
   private physics: PhysicsWorld;
-  private woodMat: THREE.MeshStandardMaterial;
-  private trimMat: THREE.MeshStandardMaterial;
+  private textures: GameTextures;
   private ghostValidMat: THREE.MeshStandardMaterial;
   private ghostInvalidMat: THREE.MeshStandardMaterial;
 
@@ -110,23 +148,9 @@ export class BuildingSystem {
   ) {
     this.scene = scene;
     this.physics = physics;
+    this.textures = textures;
     scene.add(this.group);
-
-    this.woodMat = new THREE.MeshStandardMaterial({
-      map: textures.woodPlanks,
-      normalMap: textures.woodPlanksNormal,
-      normalScale: new THREE.Vector2(0.95, 0.95),
-      roughness: 0.78,
-      metalness: 0.02,
-    });
-
-    this.trimMat = new THREE.MeshStandardMaterial({
-      map: textures.treeBark,
-      normalMap: textures.treeBarkNormal,
-      color: 0xb89c7e,
-      roughness: 0.88,
-      metalness: 0.02,
-    });
+    scene.add(this.linkLinesGroup);
 
     this.ghostValidMat = new THREE.MeshStandardMaterial({
       color: 0x34d399,
@@ -146,14 +170,50 @@ export class BuildingSystem {
   }
 
   public get selectedDef(): BuildPieceDef {
-    return BUILD_PIECES[this.selectedIndex];
+    return CATALOG_BY_TYPE.get(this.selectedType) ?? BUILD_CATALOG[0];
   }
 
-  public selectPiece(index: number): void {
-    if (index < 0 || index >= BUILD_PIECES.length) return;
-    this.selectedIndex = index;
+  public get isCarryingMovedPiece(): boolean {
+    return this.movingPieceSnapshot !== null;
+  }
+
+  public get canUndo(): boolean {
+    return this.undoStack.length > 0;
+  }
+
+  public selectHotbarSlot(slotIdx: number): void {
+    if (slotIdx < 0 || slotIdx >= this.hotbarTypes.length) return;
+    this.hotbarIndex = slotIdx;
+    this.selectCatalogPiece(this.hotbarTypes[slotIdx]);
+  }
+
+  public selectCatalogPiece(type: BuildPieceType): void {
+    const def = CATALOG_BY_TYPE.get(type);
+    if (!def) return;
+    this.cancelMoveIfActive();
+    this.selectedType = type;
+    this.toolMode = "place";
     this.buildMode = true;
+    const existingSlot = this.hotbarTypes.indexOf(type);
+    if (existingSlot !== -1) {
+      this.hotbarIndex = existingSlot;
+    } else {
+      this.hotbarTypes[this.hotbarIndex] = type;
+    }
     this.rebuildGhost();
+  }
+
+  public setToolMode(mode: BuildToolMode): void {
+    if (mode !== "move") this.cancelMoveIfActive();
+    if (mode !== "link") this.linkSourceId = null;
+    this.toolMode = mode;
+    this.buildMode = true;
+    if (mode === "place") {
+      this.rebuildGhost();
+    } else if (this.ghostGroup) {
+      this.ghostGroup.visible = false;
+    }
+    this.refreshLinkLines();
   }
 
   public rotateYaw(deltaDeg: number): void {
@@ -165,6 +225,7 @@ export class BuildingSystem {
   }
 
   public adjustScale(delta: number): void {
+    if (!this.selectedDef.scalable) return;
     this.scale = THREE.MathUtils.clamp(
       Math.round((this.scale + delta) * 10) / 10,
       0.5,
@@ -174,179 +235,129 @@ export class BuildingSystem {
 
   public toggleBuildMode(): void {
     this.buildMode = !this.buildMode;
+    if (!this.buildMode) {
+      this.cancelMoveIfActive();
+      this.linkSourceId = null;
+      this.setHighlight(null);
+    }
     if (this.ghostGroup) {
-      this.ghostGroup.visible = this.buildMode;
+      this.ghostGroup.visible = this.buildMode && this.toolMode === "place";
     }
+    this.refreshLinkLines();
   }
 
-  private getPartsForType(type: BuildPieceType): {
-    visuals: {
-      w: number;
-      h: number;
-      d: number;
-      offset: [number, number, number];
-      rotX?: number;
-      useTrim?: boolean;
-    }[];
-    colliders: ColliderBoxPart[];
+  private cancelMoveIfActive(): void {
+    if (!this.movingPieceSnapshot) return;
+    this.spawnPiece(this.movingPieceSnapshot);
+    this.movingPieceSnapshot = null;
+    this.onStructuresChanged?.(this.getBuildFootprints());
+  }
+
+  private createMaterialForPiece(
+    materialId: MaterialId,
+    colorHex: string,
+    finish: FinishType,
+    role: PartBoxSpec["role"]
+  ): THREE.MeshStandardMaterial {
+    const preset =
+      MATERIAL_PRESETS.find((m) => m.id === materialId) ?? MATERIAL_PRESETS[0];
+    const finishOpt =
+      FINISH_OPTIONS.find((f) => f.id === finish) ?? FINISH_OPTIONS[1];
+    const roughness = THREE.MathUtils.clamp(
+      preset.baseRoughness + finishOpt.roughnessDelta,
+      0.04,
+      0.98
+    );
+
+    const tint = new THREE.Color(colorHex || "#ffffff");
+    if (role === "trim") {
+      tint.multiplyScalar(0.76);
+    } else if (role === "accent") {
+      tint.lerp(new THREE.Color(0xffffff), 0.35);
+    } else if (role === "glow") {
+      return new THREE.MeshStandardMaterial({
+        color: 0xffe4a8,
+        emissive: 0xffb347,
+        emissiveIntensity: 0.2,
+        roughness: 0.25,
+      });
+    }
+
+    const mat = new THREE.MeshStandardMaterial({
+      color: tint,
+      roughness,
+      metalness: preset.metalness,
+      transparent: preset.opacity < 1.0,
+      opacity: preset.opacity,
+    });
+
+    if (materialId === "wood") {
+      mat.map = role === "trim" ? this.textures.treeBark : this.textures.woodPlanks;
+      mat.normalMap =
+        role === "trim"
+          ? this.textures.treeBarkNormal
+          : this.textures.woodPlanksNormal;
+      mat.normalScale = new THREE.Vector2(0.9, 0.9);
+    } else if (materialId === "stone") {
+      mat.map = this.textures.cliffRock;
+      mat.normalMap = this.textures.cliffRockNormal;
+      mat.normalScale = new THREE.Vector2(1.0, 1.0);
+    }
+
+    return mat;
+  }
+
+  private buildVisualGroup(
+    def: BuildPieceDef,
+    isGhost: boolean,
+    materialId: MaterialId,
+    colorHex: string,
+    finish: FinishType
+  ): {
+    group: THREE.Group;
+    movingMeshes: { mesh: THREE.Mesh; basePos: THREE.Vector3; baseRot: THREE.Euler }[];
+    glowMeshes: THREE.Mesh[];
+    paintableMeshes: { mesh: THREE.Mesh; role: PartBoxSpec["role"] }[];
   } {
-    switch (type) {
-      case "floor":
-        return {
-          visuals: [
-            { w: 4.0, h: 0.25, d: 4.0, offset: [0, 0.125, 0] },
-            { w: 4.04, h: 0.12, d: 0.18, offset: [0, 0.125, -1.92], useTrim: true },
-            { w: 4.04, h: 0.12, d: 0.18, offset: [0, 0.125, 1.92], useTrim: true },
-          ],
-          colliders: [{ hx: 2.0, hy: 0.125, hz: 2.0, offset: [0, 0.125, 0] }],
-        };
-
-      case "wall":
-        return {
-          visuals: [
-            { w: 4.0, h: 3.0, d: 0.28, offset: [0, 1.5, 0] },
-            { w: 0.22, h: 3.02, d: 0.32, offset: [-1.9, 1.5, 0], useTrim: true },
-            { w: 0.22, h: 3.02, d: 0.32, offset: [1.9, 1.5, 0], useTrim: true },
-          ],
-          colliders: [{ hx: 2.0, hy: 1.5, hz: 0.14, offset: [0, 1.5, 0] }],
-        };
-
-      case "doorway":
-        return {
-          visuals: [
-            { w: 1.25, h: 3.0, d: 0.28, offset: [-1.375, 1.5, 0] },
-            { w: 1.25, h: 3.0, d: 0.28, offset: [1.375, 1.5, 0] },
-            { w: 1.5, h: 0.78, d: 0.28, offset: [0, 2.61, 0] },
-            // Door frame trim
-            { w: 0.12, h: 2.25, d: 0.34, offset: [-0.74, 1.125, 0], useTrim: true },
-            { w: 0.12, h: 2.25, d: 0.34, offset: [0.74, 1.125, 0], useTrim: true },
-            { w: 1.62, h: 0.12, d: 0.34, offset: [0, 2.25, 0], useTrim: true },
-          ],
-          colliders: [
-            { hx: 0.625, hy: 1.5, hz: 0.14, offset: [-1.375, 1.5, 0] },
-            { hx: 0.625, hy: 1.5, hz: 0.14, offset: [1.375, 1.5, 0] },
-            { hx: 0.75, hy: 0.39, hz: 0.14, offset: [0, 2.61, 0] },
-          ],
-        };
-
-      case "window":
-        return {
-          visuals: [
-            { w: 1.1, h: 3.0, d: 0.28, offset: [-1.45, 1.5, 0] },
-            { w: 1.1, h: 3.0, d: 0.28, offset: [1.45, 1.5, 0] },
-            { w: 1.8, h: 0.95, d: 0.28, offset: [0, 0.475, 0] },
-            { w: 1.8, h: 0.75, d: 0.28, offset: [0, 2.625, 0] },
-            // Window sill & crossbars
-            { w: 1.86, h: 0.1, d: 0.34, offset: [0, 0.96, 0], useTrim: true },
-            { w: 0.08, h: 1.3, d: 0.1, offset: [0, 1.6, 0], useTrim: true },
-          ],
-          colliders: [
-            { hx: 0.55, hy: 1.5, hz: 0.14, offset: [-1.45, 1.5, 0] },
-            { hx: 0.55, hy: 1.5, hz: 0.14, offset: [1.45, 1.5, 0] },
-            { hx: 0.9, hy: 0.475, hz: 0.14, offset: [0, 0.475, 0] },
-            { hx: 0.9, hy: 0.375, hz: 0.14, offset: [0, 2.625, 0] },
-          ],
-        };
-
-      case "ramp": {
-        // Climbs smoothly from +Z (y=0) up to -Z (y=3.0) over 4.0m run (slope len = 5.0m)
-        const angle = Math.atan2(3.0, 4.0); // +0.6435 rad around X lifts -Z up
-        const slopeLen = 5.0;
-        const visuals: {
-          w: number;
-          h: number;
-          d: number;
-          offset: [number, number, number];
-          rotX?: number;
-          useTrim?: boolean;
-        }[] = [
-          { w: 3.8, h: 0.18, d: slopeLen, offset: [0, 1.44, 0], rotX: angle },
-          { w: 0.18, h: 0.34, d: slopeLen, offset: [-1.85, 1.54, 0], rotX: angle, useTrim: true },
-          { w: 0.18, h: 0.34, d: slopeLen, offset: [1.85, 1.54, 0], rotX: angle, useTrim: true },
-        ];
-        // Flush wooden stair treads aligned along the exact same +Z -> -Z incline
-        const steps = 8;
-        for (let s = 0; s < steps; s++) {
-          const t = (s + 0.5) / steps;
-          const stepY = t * 3.0;
-          const stepZ = (0.5 - t) * 4.0;
-          visuals.push({
-            w: 3.52,
-            h: 0.14,
-            d: 0.54,
-            offset: [0, stepY - 0.02, stepZ],
-            useTrim: true,
-          });
-        }
-        return {
-          visuals,
-          colliders: [
-            {
-              hx: 1.9,
-              hy: 0.12,
-              hz: slopeLen * 0.5,
-              offset: [0, 1.48, 0],
-              rotX: angle,
-            },
-          ],
-        };
-      }
-
-      case "roof": {
-        // Exact 4.0m x 4.0m horizontal footprint: eaves at +Z (y=0.0) rising to ridge at -Z (y=2.0)
-        const pitch = Math.atan2(2.0, 4.0);
-        const slopeLen = Math.hypot(4.0, 2.0); // 4.472m
-        return {
-          visuals: [
-            { w: 4.0, h: 0.22, d: slopeLen, offset: [0, 1.0, 0], rotX: pitch },
-            { w: 4.06, h: 0.22, d: 0.22, offset: [0, 1.98, -1.94], useTrim: true },
-            { w: 4.06, h: 0.16, d: 0.16, offset: [0, 0.04, 1.96], useTrim: true },
-          ],
-          colliders: [
-            { hx: 2.0, hy: 0.12, hz: slopeLen * 0.5, offset: [0, 1.0, 0], rotX: pitch },
-          ],
-        };
-      }
-
-      case "pillar":
-        return {
-          visuals: [
-            { w: 0.36, h: 3.0, d: 0.36, offset: [0, 1.5, 0], useTrim: true },
-            { w: 0.48, h: 0.18, d: 0.48, offset: [0, 0.09, 0] },
-            { w: 0.48, h: 0.18, d: 0.48, offset: [0, 2.91, 0] },
-          ],
-          colliders: [{ hx: 0.18, hy: 1.5, hz: 0.18, offset: [0, 1.5, 0] }],
-        };
-
-      case "block":
-        return {
-          visuals: [{ w: 2.0, h: 1.0, d: 2.0, offset: [0, 0.5, 0] }],
-          colliders: [{ hx: 1.0, hy: 0.5, hz: 1.0, offset: [0, 0.5, 0] }],
-        };
-    }
-  }
-
-  private buildVisualGroup(type: BuildPieceType, isGhost: boolean): THREE.Group {
     const grp = new THREE.Group();
-    const { visuals } = this.getPartsForType(type);
+    const movingMeshes: { mesh: THREE.Mesh; basePos: THREE.Vector3; baseRot: THREE.Euler }[] = [];
+    const glowMeshes: THREE.Mesh[] = [];
+    const paintableMeshes: { mesh: THREE.Mesh; role: PartBoxSpec["role"] }[] = [];
 
-    for (const part of visuals) {
-      const geo = new THREE.BoxGeometry(part.w, part.h, part.d);
+    for (const part of def.visuals) {
+      const geo =
+        part.shape === "cylinder"
+          ? new THREE.CylinderGeometry(part.w, part.w, part.h, 14)
+          : new THREE.BoxGeometry(part.w, part.h, part.d);
       const mat = isGhost
         ? this.ghostValidMat
-        : part.useTrim
-        ? this.trimMat
-        : this.woodMat;
+        : this.createMaterialForPiece(materialId, colorHex, finish, part.role);
+
       const mesh = new THREE.Mesh(geo, mat);
       mesh.position.set(part.offset[0], part.offset[1], part.offset[2]);
-      if (part.rotX) mesh.rotation.x = part.rotX;
+      mesh.rotation.set(part.rotX ?? 0, part.rotY ?? 0, part.rotZ ?? 0);
       if (!isGhost) {
-        mesh.castShadow = true;
+        mesh.castShadow = materialId !== "glass";
         mesh.receiveShadow = true;
       }
       grp.add(mesh);
+
+      if (!isGhost) {
+        paintableMeshes.push({ mesh, role: part.role });
+        if (part.role === "moving") {
+          movingMeshes.push({
+            mesh,
+            basePos: mesh.position.clone(),
+            baseRot: mesh.rotation.clone(),
+          });
+        }
+        if (part.role === "glow") {
+          glowMeshes.push(mesh);
+        }
+      }
     }
-    return grp;
+
+    return { group: grp, movingMeshes, glowMeshes, paintableMeshes };
   }
 
   private rebuildGhost(): void {
@@ -358,24 +369,77 @@ export class BuildingSystem {
         }
       });
     }
-    const type = this.selectedDef.type;
-    this.ghostGroup = this.buildVisualGroup(type, true);
-    this.ghostType = type;
+    const def = this.selectedDef;
+    const matId = this.movingPieceSnapshot?.material ?? this.selectedMaterial ?? def.defaultMaterial;
+    const col = this.movingPieceSnapshot?.color ?? this.paintColor;
+    const fin = this.movingPieceSnapshot?.finish ?? this.paintFinish;
+
+    this.ghostGroup = this.buildVisualGroup(def, true, matId, col, fin).group;
+    this.ghostType = def.type;
     this.scene.add(this.ghostGroup);
   }
 
-  public updatePreview(camera: THREE.Camera): void {
-    if (!this.buildMode) {
+  public getPieceUnderCrosshair(camera: THREE.Camera): {
+    piece: PlacedPiece;
+    hitPoint: THREE.Vector3;
+  } | null {
+    const origin = camera.position.clone();
+    const dir = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion);
+    const hit = this.physics.castRayWithNormal(origin, dir, 18);
+    if (!hit) return null;
+    const piece = this.colliderToPiece.get(hit.colliderHandle);
+    if (!piece) return null;
+    return { piece, hitPoint: hit.point };
+  }
+
+  private setHighlight(piece: PlacedPiece | null): void {
+    if (this.highlightedPiece === piece) return;
+    if (this.highlightedPiece) {
+      for (const pm of this.highlightedPiece.paintableMeshes) {
+        if (pm.role === "glow") continue;
+        const m = pm.mesh.material as THREE.MeshStandardMaterial;
+        m.emissive.setHex(0x000000);
+        m.emissiveIntensity = 0;
+      }
+    }
+    this.highlightedPiece = piece;
+    if (piece && this.buildMode && this.toolMode !== "place") {
+      const tint =
+        this.toolMode === "paint"
+          ? 0x38bdf8
+          : this.toolMode === "move"
+          ? 0xfbbf24
+          : 0xa855f7;
+      for (const pm of piece.paintableMeshes) {
+        if (pm.role === "glow") continue;
+        const m = pm.mesh.material as THREE.MeshStandardMaterial;
+        m.emissive.setHex(tint);
+        m.emissiveIntensity = 0.25;
+      }
+    }
+  }
+
+  public updatePreview(camera: THREE.Camera): PlacedPiece | null {
+    const hovered = this.getPieceUnderCrosshair(camera);
+    this.setHighlight(hovered?.piece ?? null);
+
+    if (!this.buildMode || (this.toolMode !== "place" && this.toolMode !== "move")) {
       if (this.ghostGroup) this.ghostGroup.visible = false;
       this.currentGhostTransform = null;
-      return;
+      return hovered?.piece ?? null;
     }
 
-    const type = this.selectedDef.type;
-    if (!this.ghostGroup || this.ghostType !== type) {
+    if (this.toolMode === "move" && !this.movingPieceSnapshot) {
+      if (this.ghostGroup) this.ghostGroup.visible = false;
+      this.currentGhostTransform = null;
+      return hovered?.piece ?? null;
+    }
+
+    const def = this.selectedDef;
+    if (!this.ghostGroup || this.ghostType !== def.type) {
       this.rebuildGhost();
     }
-    if (!this.ghostGroup) return;
+    if (!this.ghostGroup) return hovered?.piece ?? null;
     this.ghostGroup.visible = true;
 
     const origin = camera.position.clone();
@@ -391,7 +455,7 @@ export class BuildingSystem {
     let snappedToStructure = false;
 
     if (this.snapEnabled && this.pieces.length > 0 && rotX === 0) {
-      const snapResult = this.findBestStructureSnap(type, rawPoint, hitPiece);
+      const snapResult = this.findBestStructureSnap(def.type, rawPoint, hitPiece);
       if (snapResult) {
         targetPos = snapResult.pos;
         rotY = snapResult.rotY;
@@ -403,22 +467,26 @@ export class BuildingSystem {
       if (hit && hit.normal.y < 0.35 && hitPiece) {
         targetPos.addScaledVector(
           hit.normal,
-          type === "floor" ? 2.0 * this.scale : 0.25 * this.scale
+          def.type === "floor" ? 2.0 * this.scale : 0.25 * this.scale
         );
       }
       if (this.snapEnabled) {
-        const gridXZ = type === "block" || type === "pillar" ? 0.5 : 1.0;
+        const gridXZ =
+          def.category === "muebles" || def.category === "interactivos"
+            ? 0.25
+            : def.type === "block" || def.type === "pillar"
+            ? 0.5
+            : 1.0;
         targetPos.x = Math.round(targetPos.x / gridXZ) * gridXZ;
         targetPos.z = Math.round(targetPos.z / gridXZ) * gridXZ;
       }
 
-      // Ensure ground-placed pieces sit cleanly ON TOP of terrain/grass without sinking into slopes
       if (!hitPiece) {
         const minSurfaceY = this.getMaxTerrainUnderFootprint(
           targetPos.x,
           targetPos.z,
           rotY,
-          type,
+          def.type,
           this.scale
         );
         const elevatedY = minSurfaceY + 0.06;
@@ -433,7 +501,9 @@ export class BuildingSystem {
     }
 
     const canAfford =
-      this.creativeInfinite || this.woodCount >= this.selectedDef.cost;
+      this.movingPieceSnapshot !== null ||
+      this.creativeInfinite ||
+      this.woodCount >= def.cost;
 
     this.ghostGroup.position.copy(targetPos);
     this.ghostGroup.rotation.set(rotX, rotY, 0, "YXZ");
@@ -453,33 +523,646 @@ export class BuildingSystem {
       scale: this.scale,
       canAfford,
     };
+    return hovered?.piece ?? null;
   }
 
-  /**
-   * Automatically snaps the ghost piece onto matching edges, corners, tops, or landings
-   * of nearby built structures (floors, walls, doorways, windows, ramps, roofs, pillars).
-   */
+  public performPrimaryToolAction(camera: THREE.Camera): string | null {
+    if (!this.buildMode) return null;
+
+    if (this.toolMode === "paint") {
+      const hovered = this.getPieceUnderCrosshair(camera);
+      if (!hovered) return "Apunta a una pieza para pintarla";
+      this.paintExistingPiece(hovered.piece);
+      return `Pintado (${this.paintMaterial})`;
+    }
+
+    if (this.toolMode === "move") {
+      if (!this.movingPieceSnapshot) {
+        const hovered = this.getPieceUnderCrosshair(camera);
+        if (!hovered) return "Apunta a una pieza para moverla";
+        this.pickUpPieceForMove(hovered.piece);
+        return "Pieza recogida — haz clic para reubicar";
+      }
+      return this.finishMovePiece() ? "Pieza movida" : null;
+    }
+
+    if (this.toolMode === "link") {
+      const hovered = this.getPieceUnderCrosshair(camera);
+      if (!hovered) {
+        this.linkSourceId = null;
+        return "Vinculación cancelada";
+      }
+      return this.handleLinkTarget(hovered.piece);
+    }
+
+    // Place mode
+    if (this.placeCurrentPiece()) {
+      return null;
+    }
+    return "Madera insuficiente — tala árboles (F) o activa ∞ (B)";
+  }
+
+  public placeCurrentPiece(): boolean {
+    if (!this.currentGhostTransform || !this.currentGhostTransform.canAfford) {
+      return false;
+    }
+
+    const def = this.selectedDef;
+    if (!this.creativeInfinite) {
+      this.woodCount -= def.cost;
+    }
+
+    const id = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    const data: SerializedPiece = {
+      id,
+      type: def.type,
+      pos: [
+        this.currentGhostTransform.pos.x,
+        this.currentGhostTransform.pos.y,
+        this.currentGhostTransform.pos.z,
+      ],
+      rotY: this.currentGhostTransform.rotY,
+      rotX: this.currentGhostTransform.rotX,
+      scale: this.currentGhostTransform.scale,
+      material: this.selectedMaterial ?? def.defaultMaterial,
+      color: this.paintColor,
+      finish: this.paintFinish,
+      active: false,
+      links: [],
+    };
+
+    this.spawnPiece(data);
+    this.undoStack.push({ kind: "place", pieceId: id });
+    this.spawnWoodChips(this.currentGhostTransform.pos, 7);
+    this.saveToStorage();
+    this.onStructuresChanged?.(this.getBuildFootprints());
+    return true;
+  }
+
+  public pickUpPieceForMove(piece: PlacedPiece): void {
+    this.movingPieceSnapshot = {
+      ...piece.data,
+      pos: [...piece.data.pos],
+      links: [...piece.data.links],
+    };
+    this.selectedType = piece.data.type;
+    this.yawDeg = Math.round(THREE.MathUtils.radToDeg(piece.data.rotY));
+    this.scale = piece.data.scale;
+    this.toolMode = "move";
+    this.buildMode = true;
+
+    this.destroyPieceInstance(piece, false);
+    this.rebuildGhost();
+    this.onStructuresChanged?.(this.getBuildFootprints());
+  }
+
+  public finishMovePiece(): boolean {
+    if (!this.movingPieceSnapshot || !this.currentGhostTransform) return false;
+    const snap = this.movingPieceSnapshot;
+    const movedData: SerializedPiece = {
+      ...snap,
+      pos: [
+        this.currentGhostTransform.pos.x,
+        this.currentGhostTransform.pos.y,
+        this.currentGhostTransform.pos.z,
+      ],
+      rotY: this.currentGhostTransform.rotY,
+      rotX: this.currentGhostTransform.rotX,
+      scale: this.currentGhostTransform.scale,
+    };
+
+    this.spawnPiece(movedData);
+    this.undoStack.push({
+      kind: "move",
+      pieceId: snap.id,
+      prevPos: snap.pos,
+      prevRotY: snap.rotY,
+      prevRotX: snap.rotX,
+      prevScale: snap.scale,
+    });
+
+    this.movingPieceSnapshot = null;
+    this.toolMode = "place";
+    this.saveToStorage();
+    this.refreshLinkLines();
+    this.onStructuresChanged?.(this.getBuildFootprints());
+    return true;
+  }
+
+  public duplicateTargetedPiece(camera: THREE.Camera): string | null {
+    const hovered = this.getPieceUnderCrosshair(camera);
+    if (!hovered) return null;
+    const d = hovered.piece.data;
+    this.cancelMoveIfActive();
+    this.selectedType = d.type;
+    this.selectedMaterial = d.material;
+    this.paintMaterial = d.material;
+    this.paintColor = d.color;
+    this.paintFinish = d.finish;
+    this.scale = d.scale;
+    this.yawDeg = Math.round(THREE.MathUtils.radToDeg(d.rotY));
+    this.toolMode = "place";
+    this.buildMode = true;
+    this.rebuildGhost();
+    return `Duplicando: ${CATALOG_BY_TYPE.get(d.type)?.label ?? d.type}`;
+  }
+
+  public paintExistingPiece(piece: PlacedPiece): void {
+    const prevMat = piece.data.material;
+    const prevCol = piece.data.color;
+    const prevFin = piece.data.finish;
+
+    piece.data.material = this.paintMaterial;
+    piece.data.color = this.paintColor;
+    piece.data.finish = this.paintFinish;
+    this.applyPaintToPiece(piece);
+
+    this.undoStack.push({
+      kind: "paint",
+      pieceId: piece.id,
+      prevMaterial: prevMat,
+      prevColor: prevCol,
+      prevFinish: prevFin,
+    });
+    this.saveToStorage();
+  }
+
+  private applyPaintToPiece(piece: PlacedPiece): void {
+    for (const pm of piece.paintableMeshes) {
+      if (pm.role === "glow") continue;
+      const oldMat = pm.mesh.material as THREE.Material;
+      pm.mesh.material = this.createMaterialForPiece(
+        piece.data.material,
+        piece.data.color,
+        piece.data.finish,
+        pm.role
+      );
+      pm.mesh.castShadow = piece.data.material !== "glass";
+      oldMat.dispose();
+    }
+    this.highlightedPiece = null;
+  }
+
+  public handleLinkTarget(piece: PlacedPiece): string {
+    const def = CATALOG_BY_TYPE.get(piece.data.type);
+    if (!def) return "Pieza no compatible";
+
+    if (!this.linkSourceId) {
+      if (!def.isControlSource) {
+        return "Primero apunta a un Control (Botón, Palanca o Interruptor)";
+      }
+      this.linkSourceId = piece.id;
+      return `Fuente: ${def.label} — ahora apunta a Puerta, Foco, Actuador o Rotor`;
+    }
+
+    if (piece.id === this.linkSourceId) {
+      this.linkSourceId = null;
+      return "Vinculación cancelada";
+    }
+
+    if (!def.isControlTarget) {
+      return "El destino debe ser Puerta, Lámpara, Foco, Actuador o Rotor";
+    }
+
+    const src = this.pieceById.get(this.linkSourceId);
+    if (!src) {
+      this.linkSourceId = null;
+      return "Control origen no encontrado";
+    }
+
+    const idx = src.data.links.indexOf(piece.id);
+    const added = idx === -1;
+    if (added) {
+      src.data.links.push(piece.id);
+    } else {
+      src.data.links.splice(idx, 1);
+    }
+
+    this.undoStack.push({
+      kind: "link",
+      sourceId: src.id,
+      targetId: piece.id,
+      added,
+    });
+    this.linkSourceId = null;
+    this.saveToStorage();
+    this.refreshLinkLines();
+    return added ? "¡Mecanismo vinculado!" : "Vínculo eliminado";
+  }
+
+  public interactWithTargetedPiece(camera: THREE.Camera): string | null {
+    const hovered = this.getPieceUnderCrosshair(camera);
+    if (!hovered) return null;
+    const piece = hovered.piece;
+    const def = CATALOG_BY_TYPE.get(piece.data.type);
+    if (!def?.interactiveKind) return null;
+
+    if (def.interactiveKind === "button") {
+      piece.data.active = true;
+      piece.buttonTimer = 2.5;
+      this.setTargetsState(piece, true);
+      this.saveToStorage();
+      return "Botón pulsado (2.5 s)";
+    }
+
+    piece.data.active = !piece.data.active;
+    if (def.isControlSource) {
+      this.setTargetsState(piece, piece.data.active);
+    }
+    this.saveToStorage();
+    return `${def.label}: ${piece.data.active ? "Activado" : "Desactivado"}`;
+  }
+
+  private setTargetsState(source: PlacedPiece, state: boolean): void {
+    for (const targetId of source.data.links) {
+      const target = this.pieceById.get(targetId);
+      if (target) {
+        target.data.active = state;
+      }
+    }
+  }
+
+  public undoLastAction(): string | null {
+    const action = this.undoStack.pop();
+    if (!action) return "No hay acciones para deshacer";
+
+    if (action.kind === "place") {
+      const p = this.pieceById.get(action.pieceId);
+      if (p) this.destroyPieceInstance(p, false);
+      this.saveToStorage();
+      this.refreshLinkLines();
+      this.onStructuresChanged?.(this.getBuildFootprints());
+      return "Deshecho: pieza eliminada";
+    }
+
+    if (action.kind === "delete") {
+      this.spawnPiece(action.snapshot);
+      this.saveToStorage();
+      this.refreshLinkLines();
+      this.onStructuresChanged?.(this.getBuildFootprints());
+      return "Deshecho: pieza restaurada";
+    }
+
+    if (action.kind === "paint") {
+      const p = this.pieceById.get(action.pieceId);
+      if (p) {
+        p.data.material = action.prevMaterial;
+        p.data.color = action.prevColor;
+        p.data.finish = action.prevFinish;
+        this.applyPaintToPiece(p);
+        this.saveToStorage();
+      }
+      return "Deshecho: pintura revertida";
+    }
+
+    if (action.kind === "move") {
+      const p = this.pieceById.get(action.pieceId);
+      if (p) {
+        const restored: SerializedPiece = {
+          ...p.data,
+          pos: action.prevPos,
+          rotY: action.prevRotY,
+          rotX: action.prevRotX,
+          scale: action.prevScale,
+        };
+        this.destroyPieceInstance(p, false);
+        this.spawnPiece(restored);
+        this.saveToStorage();
+        this.refreshLinkLines();
+        this.onStructuresChanged?.(this.getBuildFootprints());
+      }
+      return "Deshecho: movimiento revertido";
+    }
+
+    if (action.kind === "link") {
+      const src = this.pieceById.get(action.sourceId);
+      if (src) {
+        if (action.added) {
+          src.data.links = src.data.links.filter((id) => id !== action.targetId);
+        } else if (!src.data.links.includes(action.targetId)) {
+          src.data.links.push(action.targetId);
+        }
+        this.saveToStorage();
+        this.refreshLinkLines();
+      }
+      return "Deshecho: vínculo revertido";
+    }
+
+    return null;
+  }
+
+  public removeTargetedPiece(camera: THREE.Camera): boolean {
+    const hovered = this.getPieceUnderCrosshair(camera);
+    if (!hovered) return false;
+    const target = hovered.piece;
+    const snapshot: SerializedPiece = {
+      ...target.data,
+      pos: [...target.data.pos],
+      links: [...target.data.links],
+    };
+
+    const def = CATALOG_BY_TYPE.get(target.data.type);
+    if (def && !this.creativeInfinite) {
+      this.woodCount += def.cost;
+    }
+
+    this.destroyPieceInstance(target, true);
+    this.undoStack.push({ kind: "delete", snapshot });
+    this.saveToStorage();
+    this.refreshLinkLines();
+    this.onStructuresChanged?.(this.getBuildFootprints());
+    return true;
+  }
+
+  private destroyPieceInstance(target: PlacedPiece, withChips: boolean): void {
+    if (this.highlightedPiece === target) this.highlightedPiece = null;
+    for (const c of target.colliders) {
+      this.colliderToPiece.delete(c.collider.handle);
+      this.physics.world.removeCollider(c.collider, true);
+    }
+    this.group.remove(target.group);
+    target.group.traverse((obj) => {
+      if ((obj as THREE.Mesh).isMesh) {
+        (obj as THREE.Mesh).geometry.dispose();
+      }
+    });
+
+    this.pieceById.delete(target.id);
+    const idx = this.pieces.indexOf(target);
+    if (idx !== -1) this.pieces.splice(idx, 1);
+
+    if (withChips) {
+      this.spawnWoodChips(
+        new THREE.Vector3(target.data.pos[0], target.data.pos[1], target.data.pos[2]),
+        9
+      );
+    }
+  }
+
+  private spawnPiece(data: SerializedPiece): PlacedPiece {
+    const def = CATALOG_BY_TYPE.get(data.type) ?? BUILD_CATALOG[0];
+    const built = this.buildVisualGroup(
+      def,
+      false,
+      data.material,
+      data.color,
+      data.finish
+    );
+
+    const grp = built.group;
+    grp.position.set(data.pos[0], data.pos[1], data.pos[2]);
+    grp.rotation.set(data.rotX, data.rotY, 0, "YXZ");
+    grp.scale.setScalar(data.scale);
+    this.group.add(grp);
+
+    let pointLight: THREE.PointLight | undefined;
+    if (def.interactiveKind === "lamp") {
+      const range = data.type === "lamp_ctrl" ? 24 : 16;
+      const intensity = data.type === "lamp_ctrl" ? 26 : 15;
+      pointLight = new THREE.PointLight(0xffdfb0, data.active ? intensity : 0, range, 1.6);
+      pointLight.position.set(0, data.type === "lamp_ctrl" ? 0.65 : 1.9, 0);
+      grp.add(pointLight);
+    }
+
+    const parentEuler = new THREE.Euler(data.rotX, data.rotY, 0, "YXZ");
+    const parentQuat = new THREE.Quaternion().setFromEuler(parentEuler);
+    const parentPos = new THREE.Vector3(data.pos[0], data.pos[1], data.pos[2]);
+
+    const colliderBindings: ColliderPartBinding[] = [];
+    const placed: PlacedPiece = {
+      id: data.id,
+      data,
+      group: grp,
+      colliders: colliderBindings,
+      movingMeshes: built.movingMeshes,
+      glowMeshes: built.glowMeshes,
+      pointLight,
+      animProgress: data.active ? 1 : 0,
+      rotorAngle: 0,
+      buttonTimer: 0,
+      paintableMeshes: built.paintableMeshes,
+    };
+
+    for (const part of def.colliders) {
+      const localOffset = new THREE.Vector3(
+        part.offset[0] * data.scale,
+        part.offset[1] * data.scale,
+        part.offset[2] * data.scale
+      ).applyQuaternion(parentQuat);
+
+      const worldPos = parentPos.clone().add(localOffset);
+      const partQuat = new THREE.Quaternion().setFromEuler(
+        new THREE.Euler(part.rotX ?? 0, 0, 0)
+      );
+      const finalQuat = parentQuat.clone().multiply(partQuat);
+
+      const desc = this.physics.RAPIER.ColliderDesc.cuboid(
+        part.hx * data.scale,
+        part.hy * data.scale,
+        part.hz * data.scale
+      )
+        .setTranslation(worldPos.x, worldPos.y, worldPos.z)
+        .setRotation({
+          x: finalQuat.x,
+          y: finalQuat.y,
+          z: finalQuat.z,
+          w: finalQuat.w,
+        })
+        .setFriction(0.8);
+
+      const col = this.physics.world.createCollider(desc);
+      colliderBindings.push({
+        collider: col,
+        localOffset: part.offset,
+        localRotX: part.rotX ?? 0,
+        hx: part.hx,
+        hy: part.hy,
+        hz: part.hz,
+        moving: Boolean(part.moving),
+      });
+      this.colliderToPiece.set(col.handle, placed);
+    }
+
+    this.pieces.push(placed);
+    this.pieceById.set(placed.id, placed);
+    return placed;
+  }
+
+  public updateMechanisms(dt: number): void {
+    for (const p of this.pieces) {
+      const def = CATALOG_BY_TYPE.get(p.data.type);
+      if (!def?.interactiveKind) continue;
+
+      if (def.interactiveKind === "button" && p.data.active) {
+        p.buttonTimer -= dt;
+        if (p.buttonTimer <= 0) {
+          p.data.active = false;
+          this.setTargetsState(p, false);
+        }
+      }
+
+      const targetProg = p.data.active ? 1 : 0;
+      p.animProgress = THREE.MathUtils.lerp(
+        p.animProgress,
+        targetProg,
+        1 - Math.exp(-9 * dt)
+      );
+
+      // Update visual & collider animations
+      if (def.interactiveKind === "button") {
+        for (const m of p.movingMeshes) {
+          m.mesh.position.y = m.basePos.y - p.animProgress * 0.08;
+          const mat = m.mesh.material as THREE.MeshStandardMaterial;
+          mat.emissive.setHex(p.data.active ? 0x22c55e : 0x991b1b);
+          mat.emissiveIntensity = p.data.active ? 1.2 : 0.4;
+        }
+      } else if (def.interactiveKind === "lever") {
+        for (const m of p.movingMeshes) {
+          m.mesh.rotation.x = THREE.MathUtils.lerp(-0.5, 0.5, p.animProgress);
+        }
+      } else if (def.interactiveKind === "switch") {
+        for (const gm of p.glowMeshes) {
+          const mat = gm.material as THREE.MeshStandardMaterial;
+          mat.color.setHex(p.data.active ? 0x4ade80 : 0xf87171);
+          mat.emissive.setHex(p.data.active ? 0x22c55e : 0xdc2626);
+          mat.emissiveIntensity = p.data.active ? 1.6 : 0.65;
+        }
+      } else if (def.interactiveKind === "lamp") {
+        const isBig = p.data.type === "lamp_ctrl";
+        if (p.pointLight) {
+          p.pointLight.intensity = p.animProgress * (isBig ? 26 : 15);
+        }
+        for (const gm of p.glowMeshes) {
+          const mat = gm.material as THREE.MeshStandardMaterial;
+          mat.emissive.setHex(0xffc978);
+          mat.emissiveIntensity = 0.2 + p.animProgress * (isBig ? 2.4 : 1.5);
+        }
+      } else if (def.interactiveKind === "door") {
+        const swingAngle = p.animProgress * (Math.PI * 0.52);
+        const hingeX = -0.68;
+        for (const m of p.movingMeshes) {
+          const dx = m.basePos.x - hingeX;
+          const dz = m.basePos.z;
+          m.mesh.position.x = hingeX + dx * Math.cos(swingAngle) + dz * Math.sin(swingAngle);
+          m.mesh.position.z = -dx * Math.sin(swingAngle) + dz * Math.cos(swingAngle);
+          m.mesh.rotation.y = -swingAngle;
+        }
+        this.syncMovingColliderTransform(p, (bind, parentQuat, parentPos) => {
+          const dx = bind.localOffset[0] - hingeX;
+          const dz = bind.localOffset[2];
+          const lx = (hingeX + dx * Math.cos(swingAngle) + dz * Math.sin(swingAngle)) * p.data.scale;
+          const ly = bind.localOffset[1] * p.data.scale;
+          const lz = (-dx * Math.sin(swingAngle) + dz * Math.cos(swingAngle)) * p.data.scale;
+          const wp = new THREE.Vector3(lx, ly, lz).applyQuaternion(parentQuat).add(parentPos);
+          const rq = parentQuat.clone().multiply(
+            new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), -swingAngle)
+          );
+          return { pos: wp, quat: rq };
+        });
+      } else if (def.interactiveKind === "actuator") {
+        const lift = p.animProgress * 2.5;
+        for (const m of p.movingMeshes) {
+          m.mesh.position.y = m.basePos.y + lift;
+        }
+        this.syncMovingColliderTransform(p, (bind, parentQuat, parentPos) => {
+          const wp = new THREE.Vector3(
+            bind.localOffset[0] * p.data.scale,
+            (bind.localOffset[1] + lift) * p.data.scale,
+            bind.localOffset[2] * p.data.scale
+          )
+            .applyQuaternion(parentQuat)
+            .add(parentPos);
+          return { pos: wp, quat: parentQuat };
+        });
+      } else if (def.interactiveKind === "rotor") {
+        if (p.data.active) {
+          p.rotorAngle = (p.rotorAngle + dt * 1.8) % (Math.PI * 2);
+        }
+        for (const m of p.movingMeshes) {
+          m.mesh.rotation.y = p.rotorAngle;
+        }
+        this.syncMovingColliderTransform(p, (bind, parentQuat, parentPos) => {
+          const wp = new THREE.Vector3(
+            bind.localOffset[0] * p.data.scale,
+            bind.localOffset[1] * p.data.scale,
+            bind.localOffset[2] * p.data.scale
+          )
+            .applyQuaternion(parentQuat)
+            .add(parentPos);
+          const rq = parentQuat.clone().multiply(
+            new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), p.rotorAngle)
+          );
+          return { pos: wp, quat: rq };
+        });
+      }
+    }
+  }
+
+  private syncMovingColliderTransform(
+    piece: PlacedPiece,
+    compute: (
+      bind: ColliderPartBinding,
+      parentQuat: THREE.Quaternion,
+      parentPos: THREE.Vector3
+    ) => { pos: THREE.Vector3; quat: THREE.Quaternion }
+  ): void {
+    const parentQuat = new THREE.Quaternion().setFromEuler(
+      new THREE.Euler(piece.data.rotX, piece.data.rotY, 0, "YXZ")
+    );
+    const parentPos = new THREE.Vector3(
+      piece.data.pos[0],
+      piece.data.pos[1],
+      piece.data.pos[2]
+    );
+    for (const bind of piece.colliders) {
+      if (!bind.moving) continue;
+      const { pos, quat } = compute(bind, parentQuat, parentPos);
+      bind.collider.setTranslation({ x: pos.x, y: pos.y, z: pos.z });
+      bind.collider.setRotation({ x: quat.x, y: quat.y, z: quat.z, w: quat.w });
+    }
+  }
+
+  public refreshLinkLines(): void {
+    while (this.linkLinesGroup.children.length > 0) {
+      const ch = this.linkLinesGroup.children[0] as THREE.Line;
+      ch.geometry.dispose();
+      this.linkLinesGroup.remove(ch);
+    }
+    if (!this.buildMode) return;
+
+    const lineMat = new THREE.LineBasicMaterial({
+      color: 0xa855f7,
+      transparent: true,
+      opacity: 0.85,
+    });
+
+    for (const p of this.pieces) {
+      for (const targetId of p.data.links) {
+        const target = this.pieceById.get(targetId);
+        if (!target) continue;
+        const p1 = new THREE.Vector3(p.data.pos[0], p.data.pos[1] + 0.7, p.data.pos[2]);
+        const p2 = new THREE.Vector3(target.data.pos[0], target.data.pos[1] + 0.7, target.data.pos[2]);
+        const geo = new THREE.BufferGeometry().setFromPoints([p1, p2]);
+        this.linkLinesGroup.add(new THREE.Line(geo, lineMat));
+      }
+    }
+  }
+
   private findBestStructureSnap(
     type: BuildPieceType,
     aimPoint: THREE.Vector3,
     directHitPiece: PlacedPiece | null
   ): { pos: THREE.Vector3; rotY: number } | null {
     const candidates: PlacedPiece[] = [];
-    if (directHitPiece) {
-      candidates.push(directHitPiece);
-    }
+    if (directHitPiece) candidates.push(directHitPiece);
     for (const p of this.pieces) {
       if (p === directHitPiece) continue;
       const pPos = new THREE.Vector3(p.data.pos[0], p.data.pos[1], p.data.pos[2]);
-      if (pPos.distanceTo(aimPoint) < 6.5) {
-        candidates.push(p);
-      }
+      if (pPos.distanceTo(aimPoint) < 6.5) candidates.push(p);
     }
     if (candidates.length === 0) return null;
 
-    const userYawSnap =
-      Math.round(this.yawDeg / 90) * (Math.PI / 2);
-
+    const userYawSnap = Math.round(this.yawDeg / 90) * (Math.PI / 2);
     let best: { pos: THREE.Vector3; rotY: number; dist: number } | null = null;
     const maxSnapRadius = directHitPiece ? 4.4 : 3.2;
 
@@ -505,19 +1188,14 @@ export class BuildingSystem {
 
         const worldRotY = aYaw + sock.rotY + (sock.allowUserFlip ? userYawSnap : 0);
 
-        // Skip socket if an existing piece of same family already occupies this exact spot
         const isWallLike = (t: BuildPieceType) =>
-          t === "wall" || t === "doorway" || t === "window";
+          t === "wall" || t === "doorframe" || t === "window" || t === "arch" || t === "fence";
         const occupied = this.pieces.some((other) => {
           if (other === anchor) return false;
           const sameKind =
             other.data.type === type || (isWallLike(other.data.type) && isWallLike(type));
           if (!sameKind) return false;
-          const op = new THREE.Vector3(
-            other.data.pos[0],
-            other.data.pos[1],
-            other.data.pos[2]
-          );
+          const op = new THREE.Vector3(other.data.pos[0], other.data.pos[1], other.data.pos[2]);
           return op.distanceTo(worldPos) < 0.45;
         });
         if (occupied) continue;
@@ -538,7 +1216,7 @@ export class BuildingSystem {
   ): { x: number; y: number; z: number; rotY: number; allowUserFlip?: boolean }[] {
     const out: { x: number; y: number; z: number; rotY: number; allowUserFlip?: boolean }[] = [];
     const isWall = (t: BuildPieceType) =>
-      t === "wall" || t === "doorway" || t === "window";
+      t === "wall" || t === "doorframe" || t === "window" || t === "arch" || t === "fence";
 
     if (anchorType === "floor") {
       if (placingType === "floor") {
@@ -573,9 +1251,7 @@ export class BuildingSystem {
         out.push(
           { x: 0, y: 0.25 * s, z: 0, rotY: 0, allowUserFlip: true },
           { x: 0, y: 0.25 * s, z: -4 * s, rotY: 0, allowUserFlip: true },
-          { x: 0, y: 0.25 * s, z: 4 * s, rotY: Math.PI, allowUserFlip: true },
-          { x: -4 * s, y: 0.25 * s, z: 0, rotY: Math.PI / 2, allowUserFlip: true },
-          { x: 4 * s, y: 0.25 * s, z: 0, rotY: -Math.PI / 2, allowUserFlip: true }
+          { x: 0, y: 0.25 * s, z: 4 * s, rotY: Math.PI, allowUserFlip: true }
         );
       }
     } else if (isWall(anchorType)) {
@@ -599,6 +1275,8 @@ export class BuildingSystem {
           { x: 0, y: 3.0 * s, z: -1.86 * s, rotY: Math.PI, allowUserFlip: true },
           { x: 0, y: 3.0 * s, z: 1.86 * s, rotY: 0, allowUserFlip: true }
         );
+      } else if (placingType === "door" && anchorType === "doorframe") {
+        out.push({ x: 0, y: 0, z: 0, rotY: 0 });
       }
     } else if (anchorType === "ramp") {
       if (placingType === "floor") {
@@ -612,29 +1290,19 @@ export class BuildingSystem {
     } else if (anchorType === "roof") {
       if (placingType === "roof") {
         out.push(
-          // Side-by-side continuation along roof span
           { x: 4 * s, y: 0, z: 0, rotY: 0 },
           { x: -4 * s, y: 0, z: 0, rotY: 0 },
-          // Gable A-frame ridge meet (opposite slope meeting cleanly at peak z=-2, y=+2)
           { x: 0, y: 0, z: -4 * s, rotY: Math.PI },
-          // Eave-to-eave valley meet
           { x: 0, y: 0, z: 4 * s, rotY: Math.PI },
-          // Continuous longer roof slope up or down
           { x: 0, y: 2.0 * s, z: -4 * s, rotY: 0 },
           { x: 0, y: -2.0 * s, z: 4 * s, rotY: 0 }
         );
       } else if (placingType === "floor") {
         out.push(
-          // Flat ceiling slab ("losa") connecting smoothly at ridge top (y+2.0) or eaves (y+0.0)
           { x: 0, y: 1.75 * s, z: -4 * s, rotY: 0 },
           { x: 0, y: -0.25 * s, z: 4 * s, rotY: 0 },
           { x: 4 * s, y: 0, z: 0, rotY: 0 },
           { x: -4 * s, y: 0, z: 0, rotY: 0 }
-        );
-      } else if (isWall(placingType)) {
-        out.push(
-          { x: 0, y: -3.0 * s, z: 1.86 * s, rotY: 0 },
-          { x: 0, y: -3.0 * s, z: -1.86 * s, rotY: Math.PI }
         );
       }
     } else if (anchorType === "pillar") {
@@ -646,51 +1314,6 @@ export class BuildingSystem {
     return out;
   }
 
-  public placeCurrentPiece(): boolean {
-    if (!this.buildMode || !this.currentGhostTransform) return false;
-    if (!this.currentGhostTransform.canAfford) return false;
-
-    const def = this.selectedDef;
-    if (!this.creativeInfinite) {
-      this.woodCount -= def.cost;
-    }
-
-    const data: SerializedPiece = {
-      type: def.type,
-      pos: [
-        this.currentGhostTransform.pos.x,
-        this.currentGhostTransform.pos.y,
-        this.currentGhostTransform.pos.z,
-      ],
-      rotY: this.currentGhostTransform.rotY,
-      rotX: this.currentGhostTransform.rotX,
-      scale: this.currentGhostTransform.scale,
-    };
-
-    this.spawnPiece(data);
-    this.spawnWoodChips(this.currentGhostTransform.pos, 8);
-    this.saveToStorage();
-    this.onStructuresChanged?.(this.getBuildFootprints());
-    return true;
-  }
-
-  private getFootprintHalfExtents(type: BuildPieceType): { hx: number; hz: number } {
-    switch (type) {
-      case "floor":
-      case "roof":
-      case "ramp":
-        return { hx: 2.0, hz: 2.0 };
-      case "wall":
-      case "doorway":
-      case "window":
-        return { hx: 2.0, hz: 0.25 };
-      case "pillar":
-        return { hx: 0.28, hz: 0.28 };
-      case "block":
-        return { hx: 1.0, hz: 1.0 };
-    }
-  }
-
   private getMaxTerrainUnderFootprint(
     cx: number,
     cz: number,
@@ -698,20 +1321,19 @@ export class BuildingSystem {
     type: BuildPieceType,
     scale: number
   ): number {
-    const { hx, hz } = this.getFootprintHalfExtents(type);
-    const shx = hx * scale;
-    const shz = hz * scale;
+    const def = CATALOG_BY_TYPE.get(type);
+    const hx = (def?.footprint.hx ?? 1.0) * scale;
+    const hz = (def?.footprint.hz ?? 1.0) * scale;
     const cosA = Math.cos(rotY);
     const sinA = Math.sin(rotY);
 
     let maxH = getTerrainHeight(cx, cz);
-    const corners = [
-      [-shx, -shz],
-      [shx, -shz],
-      [-shx, shz],
-      [shx, shz],
-    ];
-    for (const [lx, lz] of corners) {
+    for (const [lx, lz] of [
+      [-hx, -hz],
+      [hx, -hz],
+      [-hx, hz],
+      [hx, hz],
+    ]) {
       const wx = cx + lx * cosA + lz * sinA;
       const wz = cz - lx * sinA + lz * cosA;
       const h = getTerrainHeight(wx, wz);
@@ -722,114 +1344,24 @@ export class BuildingSystem {
 
   public getBuildFootprints(): BuildFootprint[] {
     return this.pieces.map((p) => {
-      const { hx, hz } = this.getFootprintHalfExtents(p.data.type);
+      const def = CATALOG_BY_TYPE.get(p.data.type);
       return {
         x: p.data.pos[0],
         z: p.data.pos[2],
         rotY: p.data.rotY,
-        hx: hx * p.data.scale,
-        hz: hz * p.data.scale,
+        hx: (def?.footprint.hx ?? 1.0) * p.data.scale,
+        hz: (def?.footprint.hz ?? 1.0) * p.data.scale,
       };
     });
   }
 
-  private spawnPiece(data: SerializedPiece): PlacedPiece {
-    const grp = this.buildVisualGroup(data.type, false);
-    grp.position.set(data.pos[0], data.pos[1], data.pos[2]);
-    grp.rotation.set(data.rotX, data.rotY, 0, "YXZ");
-    grp.scale.setScalar(data.scale);
-    this.group.add(grp);
-
-    const parentEuler = new THREE.Euler(data.rotX, data.rotY, 0, "YXZ");
-    const parentQuat = new THREE.Quaternion().setFromEuler(parentEuler);
-    const parentPos = new THREE.Vector3(data.pos[0], data.pos[1], data.pos[2]);
-
-    const { colliders: parts } = this.getPartsForType(data.type);
-    const createdColliders: RAPIER.Collider[] = [];
-
-    const placed: PlacedPiece = {
-      id: `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-      data,
-      group: grp,
-      colliders: createdColliders,
-    };
-
-    for (const part of parts) {
-      const localOffset = new THREE.Vector3(
-        part.offset[0] * data.scale,
-        part.offset[1] * data.scale,
-        part.offset[2] * data.scale
-      ).applyQuaternion(parentQuat);
-
-      const worldPos = parentPos.clone().add(localOffset);
-      const partQuat = new THREE.Quaternion().setFromEuler(
-        new THREE.Euler(part.rotX ?? 0, 0, 0)
-      );
-      const finalQuat = parentQuat.clone().multiply(partQuat);
-
-      const desc = this.physics.RAPIER.ColliderDesc.cuboid(
-        part.hx * data.scale,
-        part.hy * data.scale,
-        part.hz * data.scale
-      )
-        .setTranslation(worldPos.x, worldPos.y, worldPos.z)
-        .setRotation({
-          x: finalQuat.x,
-          y: finalQuat.y,
-          z: finalQuat.z,
-          w: finalQuat.w,
-        })
-        .setFriction(0.8);
-
-      const col = this.physics.world.createCollider(desc);
-      createdColliders.push(col);
-      this.colliderToPiece.set(col.handle, placed);
-    }
-
-    this.pieces.push(placed);
-    return placed;
-  }
-
-  public removeTargetedPiece(camera: THREE.Camera): boolean {
-    const origin = camera.position.clone();
-    const dir = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion);
-    const hit = this.physics.castRayWithNormal(origin, dir, 18);
-    if (!hit) return false;
-
-    const target = this.colliderToPiece.get(hit.colliderHandle);
-    if (!target) return false;
-
-    for (const col of target.colliders) {
-      this.colliderToPiece.delete(col.handle);
-      this.physics.world.removeCollider(col, true);
-    }
-    this.group.remove(target.group);
-    target.group.traverse((obj) => {
-      if ((obj as THREE.Mesh).isMesh) {
-        (obj as THREE.Mesh).geometry.dispose();
-      }
-    });
-
-    const idx = this.pieces.indexOf(target);
-    if (idx !== -1) this.pieces.splice(idx, 1);
-
-    const def = BUILD_PIECES.find((p) => p.type === target.data.type);
-    if (def && !this.creativeInfinite) {
-      this.woodCount += def.cost;
-    }
-
-    this.spawnWoodChips(
-      new THREE.Vector3(target.data.pos[0], target.data.pos[1], target.data.pos[2]),
-      10
-    );
-    this.saveToStorage();
-    this.onStructuresChanged?.(this.getBuildFootprints());
-    return true;
-  }
-
   public spawnWoodChips(pos: THREE.Vector3, count: number): void {
+    const mat = new THREE.MeshStandardMaterial({
+      map: this.textures.woodPlanks,
+      roughness: 0.85,
+    });
     for (let i = 0; i < count; i++) {
-      const mesh = new THREE.Mesh(this.chipGeo, this.woodMat);
+      const mesh = new THREE.Mesh(this.chipGeo, mat);
       mesh.position.copy(pos).add(
         new THREE.Vector3(
           (Math.random() - 0.5) * 0.6,
@@ -857,6 +1389,7 @@ export class BuildingSystem {
   }
 
   public updateEffects(dt: number): void {
+    this.updateMechanisms(dt);
     for (let i = this.chips.length - 1; i >= 0; i--) {
       const c = this.chips[i];
       c.age += dt;
@@ -874,19 +1407,13 @@ export class BuildingSystem {
   }
 
   public clearAllBuilds(): void {
+    this.movingPieceSnapshot = null;
+    this.linkSourceId = null;
+    this.undoStack = [];
     for (const piece of [...this.pieces]) {
-      for (const col of piece.colliders) {
-        this.colliderToPiece.delete(col.handle);
-        this.physics.world.removeCollider(col, true);
-      }
-      this.group.remove(piece.group);
-      piece.group.traverse((obj) => {
-        if ((obj as THREE.Mesh).isMesh) {
-          (obj as THREE.Mesh).geometry.dispose();
-        }
-      });
+      this.destroyPieceInstance(piece, false);
     }
-    this.pieces = [];
+    this.refreshLinkLines();
     this.onStructuresChanged?.([]);
     try {
       localStorage.removeItem(STORAGE_KEY);
@@ -900,7 +1427,7 @@ export class BuildingSystem {
       const payload = this.pieces.map((p) => p.data);
       localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
     } catch {
-      // ignore storage quota errors
+      // ignore quota errors
     }
   }
 
@@ -911,10 +1438,23 @@ export class BuildingSystem {
       const list = JSON.parse(raw) as SerializedPiece[];
       if (!Array.isArray(list)) return;
       for (const item of list) {
-        if (item && item.type && Array.isArray(item.pos)) {
-          this.spawnPiece(item);
+        if (item && item.type && Array.isArray(item.pos) && CATALOG_BY_TYPE.has(item.type)) {
+          this.spawnPiece({
+            id: item.id || `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+            type: item.type,
+            pos: item.pos,
+            rotY: item.rotY ?? 0,
+            rotX: item.rotX ?? 0,
+            scale: item.scale ?? 1,
+            material: item.material ?? "wood",
+            color: item.color ?? "#ffffff",
+            finish: item.finish ?? "satin",
+            active: Boolean(item.active),
+            links: Array.isArray(item.links) ? item.links : [],
+          });
         }
       }
+      this.refreshLinkLines();
       this.onStructuresChanged?.(this.getBuildFootprints());
     } catch {
       // ignore corrupt storage

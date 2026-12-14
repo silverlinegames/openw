@@ -4,10 +4,16 @@ import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js";
 import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
 import { UnrealBloomPass } from "three/examples/jsm/postprocessing/UnrealBloomPass.js";
 import {
-  BUILD_PIECES,
   BuildingSystem,
-  BuildPieceType,
+  BuildToolMode,
 } from "../building/BuildingSystem";
+import {
+  BuildPieceType,
+  CATALOG_BY_TYPE,
+  DEFAULT_HOTBAR,
+  FinishType,
+  MaterialId,
+} from "../building/catalog";
 import { GrassSystem } from "../foliage/GrassSystem";
 import { TreeAndPropSystem } from "../foliage/TreeAndPropSystem";
 import { PhysicsWorld } from "../physics/PhysicsWorld";
@@ -36,8 +42,18 @@ export interface HudSnapshot {
   isPlaying: boolean;
   // Construction & harvesting state
   buildMode: boolean;
-  selectedPieceIndex: number;
+  toolMode: BuildToolMode;
   selectedPieceType: BuildPieceType;
+  hotbarTypes: BuildPieceType[];
+  hotbarIndex: number;
+  selectedMaterial: MaterialId | null;
+  paintMaterial: MaterialId;
+  paintColor: string;
+  paintFinish: FinishType;
+  canUndo: boolean;
+  isCarryingMovedPiece: boolean;
+  linkSourceActive: boolean;
+  catalogOpen: boolean;
   woodCount: number;
   creativeInfinite: boolean;
   snapEnabled: boolean;
@@ -47,6 +63,7 @@ export interface HudSnapshot {
   builtCount: number;
   targetingTree: boolean;
   targetingBuiltPiece: boolean;
+  targetingInteractiveLabel: string | null;
   actionToast: string | null;
   // Vehicle driving state
   inVehicle: boolean;
@@ -103,8 +120,10 @@ export class GameEngine {
   private toastTimer = 0;
   private targetingTree = false;
   private targetingBuiltPiece = false;
+  private targetingInteractiveLabel: string | null = null;
   private nearVehicle = false;
   private chaseCamOffsetYaw = 0;
+  private catalogOpen = false;
 
   constructor(container: HTMLElement, onHudUpdate: (hud: HudSnapshot) => void) {
     this.container = container;
@@ -217,9 +236,67 @@ export class GameEngine {
     this.skySystem.updateSun(this.scene, config);
   }
 
-  public selectBuildPiece(index: number): void {
+  public selectBuildPiece(slotIndex: number): void {
     if (!this.building) return;
-    this.building.selectPiece(index);
+    this.building.selectHotbarSlot(slotIndex);
+    this.pushHudSnapshot();
+  }
+
+  public selectCatalogPiece(type: BuildPieceType): void {
+    if (!this.building) return;
+    this.building.selectCatalogPiece(type);
+    this.catalogOpen = false;
+    this.showToast(`Seleccionado: ${CATALOG_BY_TYPE.get(type)?.label ?? type}`);
+    this.pushHudSnapshot();
+  }
+
+  public setToolMode(mode: BuildToolMode): void {
+    if (!this.building) return;
+    this.building.setToolMode(mode);
+    const labels: Record<BuildToolMode, string> = {
+      place: "Herramienta: Colocar",
+      paint: "Herramienta: Pintar Material/Color",
+      move: "Herramienta: Mover Pieza",
+      link: "Herramienta: Vincular Controles",
+    };
+    this.showToast(labels[mode]);
+    this.pushHudSnapshot();
+  }
+
+  public setPaintConfig(
+    material: MaterialId,
+    color: string,
+    finish: FinishType,
+    applyToNewPlacements: boolean
+  ): void {
+    if (!this.building) return;
+    this.building.paintMaterial = material;
+    this.building.paintColor = color;
+    this.building.paintFinish = finish;
+    this.building.selectedMaterial = applyToNewPlacements ? material : null;
+    this.pushHudSnapshot();
+  }
+
+  public undo(): void {
+    if (!this.building) return;
+    const msg = this.building.undoLastAction();
+    if (msg) this.showToast(msg);
+    this.pushHudSnapshot();
+  }
+
+  public duplicateTargeted(): void {
+    if (!this.building) return;
+    const msg = this.building.duplicateTargetedPiece(this.camera);
+    this.showToast(msg ?? "Apunta a una pieza para duplicarla");
+    this.pushHudSnapshot();
+  }
+
+  public toggleCatalog(): void {
+    if (!this.isPlaying || this.vehicle?.isOccupied) return;
+    this.catalogOpen = !this.catalogOpen;
+    if (this.catalogOpen && document.pointerLockElement === this.renderer.domElement) {
+      document.exitPointerLock?.();
+    }
     this.pushHudSnapshot();
   }
 
@@ -334,12 +411,10 @@ export class GameEngine {
   }
 
   private performPrimaryAction(): void {
-    if (!this.isPlaying || !this.building || this.vehicle?.isOccupied) return;
+    if (!this.isPlaying || !this.building || this.vehicle?.isOccupied || this.catalogOpen) return;
     if (this.building.buildMode) {
-      const ok = this.building.placeCurrentPiece();
-      if (!ok) {
-        this.showToast("Madera insuficiente — tala árboles (F) o activa ∞ (B)");
-      }
+      const msg = this.building.performPrimaryToolAction(this.camera);
+      if (msg) this.showToast(msg);
       this.pushHudSnapshot();
     } else {
       this.chopTargetedTree();
@@ -347,9 +422,9 @@ export class GameEngine {
   }
 
   private performSecondaryAction(): void {
-    if (!this.isPlaying || !this.building || this.vehicle?.isOccupied) return;
+    if (!this.isPlaying || !this.building || this.vehicle?.isOccupied || this.catalogOpen) return;
     if (this.building.removeTargetedPiece(this.camera)) {
-      this.showToast("Pieza retirada");
+      this.showToast("Pieza retirada (Z para deshacer)");
       this.pushHudSnapshot();
     }
   }
@@ -375,7 +450,22 @@ export class GameEngine {
   }
 
   private onKeyDown = (e: KeyboardEvent) => {
+    const activeTag = (e.target as HTMLElement | null)?.tagName;
+    if (activeTag === "INPUT" || activeTag === "TEXTAREA") {
+      if (e.code === "Escape" || e.code === "Tab") {
+        e.preventDefault();
+        this.toggleCatalog();
+      }
+      return;
+    }
+
     this.keys.add(e.code);
+
+    if (e.code === "Tab" && this.isPlaying) {
+      e.preventDefault();
+      this.toggleCatalog();
+      return;
+    }
 
     if (e.code === "KeyH" && this.isPlaying) {
       this.toggleVehicle();
@@ -401,7 +491,7 @@ export class GameEngine {
 
     if (e.code.startsWith("Digit")) {
       const num = Number(e.code.replace("Digit", ""));
-      if (num >= 1 && num <= BUILD_PIECES.length) {
+      if (num >= 1 && num <= 8) {
         this.selectBuildPiece(num - 1);
       }
       return;
@@ -411,6 +501,34 @@ export class GameEngine {
       this.toggleCameraMode();
     } else if (e.code === "KeyQ") {
       this.toggleBuildMode();
+    } else if (e.code === "KeyZ") {
+      this.undo();
+    } else if (e.code === "KeyM" && this.isPlaying) {
+      if (this.building.isCarryingMovedPiece) {
+        this.building.finishMovePiece();
+        this.showToast("Pieza movida");
+      } else {
+        const hovered = this.building.getPieceUnderCrosshair(this.camera);
+        if (hovered) {
+          this.building.pickUpPieceForMove(hovered.piece);
+          this.showToast("Moviendo pieza — click para colocar");
+        } else {
+          this.setToolMode(this.building.toolMode === "move" ? "place" : "move");
+        }
+      }
+      this.pushHudSnapshot();
+    } else if (e.code === "KeyK" && this.isPlaying) {
+      const hovered = this.building.getPieceUnderCrosshair(this.camera);
+      if (hovered) {
+        this.building.setToolMode("link");
+        const msg = this.building.handleLinkTarget(hovered.piece);
+        this.showToast(msg);
+      } else {
+        this.setToolMode(this.building.toolMode === "link" ? "place" : "link");
+      }
+      this.pushHudSnapshot();
+    } else if (e.code === "KeyU" && this.isPlaying) {
+      this.duplicateTargeted();
     } else if (e.code === "KeyR") {
       this.rotateBuildYaw(e.shiftKey ? 45 : this.building.snapEnabled ? 90 : 15);
     } else if (e.code === "KeyT") {
@@ -424,13 +542,20 @@ export class GameEngine {
     } else if (e.code === "BracketRight" || e.code === "Equal") {
       this.adjustBuildScale(0.1);
     } else if (e.code === "KeyF" && this.isPlaying) {
-      if (!this.chopTargetedTree()) {
-        this.showToast("Acércate y apunta al tronco de un árbol para talarlo");
+      const interactMsg = this.building.interactWithTargetedPiece(this.camera);
+      if (interactMsg) {
+        this.showToast(interactMsg);
+        this.pushHudSnapshot();
+      } else if (!this.chopTargetedTree()) {
+        this.showToast("Apunta a un mecanismo o tronco de árbol");
       }
     } else if (e.code === "KeyX" && this.isPlaying) {
       this.performSecondaryAction();
     } else if (e.code === "KeyP" || e.code === "Escape") {
-      if (this.isPlaying && !this.pointerLocked) {
+      if (this.catalogOpen) {
+        this.catalogOpen = false;
+        this.pushHudSnapshot();
+      } else if (this.isPlaying && !this.pointerLocked) {
         this.exitPlayMode();
       }
     } else if (e.code === "KeyE" && this.isPlaying) {
@@ -503,7 +628,7 @@ export class GameEngine {
 
   private onPointerLockChange = () => {
     this.pointerLocked = document.pointerLockElement === this.renderer.domElement;
-    if (!this.pointerLocked && this.isPlaying) {
+    if (!this.pointerLocked && this.isPlaying && !this.catalogOpen) {
       this.isPlaying = false;
     }
     this.pushHudSnapshot();
@@ -652,7 +777,7 @@ export class GameEngine {
         this.camera.lookAt(fpLook);
       }
 
-      this.building.updatePreview(this.camera);
+      const hoveredPiece = this.building.updatePreview(this.camera);
       this.building.updateEffects(dt);
 
       const rayDir = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion);
@@ -660,9 +785,13 @@ export class GameEngine {
       this.targetingTree = rayHit
         ? rayHit.distance <= 9.5 && this.physics.treeColliders.has(rayHit.colliderHandle)
         : false;
-      this.targetingBuiltPiece = rayHit
-        ? this.building.colliderToPiece.has(rayHit.colliderHandle)
-        : false;
+      this.targetingBuiltPiece = Boolean(hoveredPiece);
+      const hoveredDef = hoveredPiece
+        ? CATALOG_BY_TYPE.get(hoveredPiece.data.type)
+        : null;
+      this.targetingInteractiveLabel = hoveredDef?.interactiveKind
+        ? `[F] ${hoveredDef.label}`
+        : null;
 
       this.avatar.update(
         dt,
@@ -747,9 +876,19 @@ export class GameEngine {
       pointerLocked: this.pointerLocked,
       isPlaying: this.isPlaying,
       buildMode: this.building?.buildMode ?? true,
-      selectedPieceIndex: this.building?.selectedIndex ?? 0,
+      toolMode: this.building?.toolMode ?? "place",
       selectedPieceType: this.building?.selectedDef.type ?? "floor",
-      woodCount: this.building?.woodCount ?? 120,
+      hotbarTypes: this.building?.hotbarTypes ?? [...DEFAULT_HOTBAR],
+      hotbarIndex: this.building?.hotbarIndex ?? 0,
+      selectedMaterial: this.building?.selectedMaterial ?? null,
+      paintMaterial: this.building?.paintMaterial ?? "wood",
+      paintColor: this.building?.paintColor ?? "#ffffff",
+      paintFinish: this.building?.paintFinish ?? "satin",
+      canUndo: this.building?.canUndo ?? false,
+      isCarryingMovedPiece: this.building?.isCarryingMovedPiece ?? false,
+      linkSourceActive: Boolean(this.building?.linkSourceId),
+      catalogOpen: this.catalogOpen,
+      woodCount: this.building?.woodCount ?? 150,
       creativeInfinite: this.building?.creativeInfinite ?? false,
       snapEnabled: this.building?.snapEnabled ?? true,
       yawDeg: this.building?.yawDeg ?? 0,
@@ -758,6 +897,7 @@ export class GameEngine {
       builtCount: this.building?.pieces.length ?? 0,
       targetingTree: this.targetingTree,
       targetingBuiltPiece: this.targetingBuiltPiece,
+      targetingInteractiveLabel: this.targetingInteractiveLabel,
       actionToast: this.actionToast,
       inVehicle: this.vehicle?.isOccupied ?? false,
       nearVehicle: this.nearVehicle,
