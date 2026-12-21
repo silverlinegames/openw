@@ -29,6 +29,12 @@ import {
 import { loadAllGameTextures } from "../textures/loadTextures";
 import { VehicleSystem } from "../vehicle/VehicleSystem";
 import { WaterSystem } from "../water/WaterSystem";
+import {
+  GRAPHICS_PRESETS,
+  GRAPHICS_STORAGE_KEY,
+  GraphicsQuality,
+  QUALITY_ORDER,
+} from "./graphicsQuality";
 
 export interface HudSnapshot {
   fps: number;
@@ -72,6 +78,7 @@ export interface HudSnapshot {
   nearVehicle: boolean;
   vehicleSpeedKmh: number;
   headlightsOn: boolean;
+  graphicsQuality: GraphicsQuality;
 }
 
 export class GameEngine {
@@ -128,6 +135,8 @@ export class GameEngine {
   private catalogOpen = false;
   private wasInWater = false;
   private playerSplashCooldown = 0;
+  private graphicsQuality: GraphicsQuality = "high";
+  private bloomEnabled = true;
 
   constructor(container: HTMLElement, onHudUpdate: (hud: HudSnapshot) => void) {
     this.container = container;
@@ -206,6 +215,18 @@ export class GameEngine {
 
     this.avatar = new PlayerAvatar(this.scene);
     this.createAmbientPollen();
+
+    let initialQuality: GraphicsQuality = "high";
+    try {
+      const saved = window.localStorage.getItem(GRAPHICS_STORAGE_KEY);
+      if (saved === "low" || saved === "medium" || saved === "high") {
+        initialQuality = saved;
+      }
+    } catch {
+      // Ignore storage failures
+    }
+    this.applyGraphicsQuality(initialQuality, false);
+
     this.bindEvents();
 
     this.clock.start();
@@ -244,6 +265,53 @@ export class GameEngine {
   public setSunConfig(config: SkyConfig): void {
     if (!this.skySystem) return;
     this.skySystem.updateSun(this.scene, config);
+  }
+
+  public setGraphicsQuality(quality: GraphicsQuality): void {
+    this.applyGraphicsQuality(quality, true);
+    this.showToast(`Gráficos: ${GRAPHICS_PRESETS[quality].label}`);
+    this.pushHudSnapshot();
+  }
+
+  public cycleGraphicsQuality(): void {
+    const idx = QUALITY_ORDER.indexOf(this.graphicsQuality);
+    const next = QUALITY_ORDER[(idx + 1) % QUALITY_ORDER.length];
+    this.setGraphicsQuality(next);
+  }
+
+  private applyGraphicsQuality(quality: GraphicsQuality, persist: boolean): void {
+    this.graphicsQuality = quality;
+    const preset = GRAPHICS_PRESETS[quality];
+    this.bloomEnabled = preset.bloomEnabled;
+
+    const w = this.container.clientWidth || window.innerWidth;
+    const h = this.container.clientHeight || window.innerHeight;
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, preset.pixelRatioCap));
+    this.renderer.setSize(w, h);
+    this.composer.setSize(w, h);
+    this.bloomPass.setSize(w, h);
+
+    this.renderer.shadowMap.enabled = preset.shadowsEnabled;
+    this.renderer.shadowMap.type = preset.softShadows
+      ? THREE.PCFSoftShadowMap
+      : THREE.PCFShadowMap;
+    this.renderer.shadowMap.needsUpdate = true;
+
+    this.camera.far = preset.cameraFar;
+    this.camera.updateProjectionMatrix();
+
+    if (this.dustPoints) this.dustPoints.visible = preset.dustVisible;
+    this.skySystem?.setQuality(quality, this.renderer);
+    this.grassSystem?.setQuality(quality);
+    this.waterSystem?.setQuality(quality);
+
+    if (persist) {
+      try {
+        window.localStorage.setItem(GRAPHICS_STORAGE_KEY, quality);
+      } catch {
+        // Ignore storage failures
+      }
+    }
   }
 
   public selectBuildPiece(slotIndex: number): void {
@@ -409,6 +477,40 @@ export class GameEngine {
     this.catalogOpen = false;
     this.pushHudSnapshot();
     this.tryLockPointer();
+  }
+
+  public startNewAdventure(): void {
+    if (this.building) {
+      this.building.clearAllBuilds();
+      this.building.woodCount = 150;
+    }
+    this.isPlaying = true;
+    this.catalogOpen = false;
+    this.showToast("Nueva aventura iniciada en Valle del Eco");
+    this.pushHudSnapshot();
+    this.tryLockPointer();
+  }
+
+  public openCatalogFromMenu(): void {
+    this.isPlaying = true;
+    this.catalogOpen = true;
+    if (document.pointerLockElement === this.renderer.domElement) {
+      document.exitPointerLock?.();
+    }
+    this.pushHudSnapshot();
+  }
+
+  public captureWorldSnapshot(): string | null {
+    try {
+      if (this.bloomEnabled) {
+        this.composer.render();
+      } else {
+        this.renderer.render(this.scene, this.camera);
+      }
+      return this.renderer.domElement.toDataURL("image/jpeg", 0.72);
+    } catch {
+      return null;
+    }
   }
 
   public exitPlayMode(): void {
@@ -900,7 +1002,11 @@ export class GameEngine {
       this.pushHudSnapshot();
     }
 
-    this.composer.render();
+    if (this.bloomEnabled) {
+      this.composer.render();
+    } else {
+      this.renderer.render(this.scene, this.camera);
+    }
   };
 
   private getCurrentBiomeLabel(pos: THREE.Vector3): string {
@@ -961,6 +1067,7 @@ export class GameEngine {
       nearVehicle: this.nearVehicle,
       vehicleSpeedKmh: this.vehicle?.speedKmh ?? 0,
       headlightsOn: this.vehicle?.headlightsOn ?? false,
+      graphicsQuality: this.graphicsQuality,
     });
   }
 

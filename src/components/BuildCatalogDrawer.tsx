@@ -291,30 +291,30 @@ export default function BuildCatalogDrawer({
 
   return (
     <div
-      className="absolute top-3 left-3 z-30 w-[340px] max-w-[90vw] max-h-[calc(100vh-148px)] flex flex-col rounded-2xl border border-emerald-400/25 bg-[#09111c]/88 backdrop-blur-xl shadow-[0_20px_60px_rgba(0,0,0,0.65)] overflow-hidden"
+      className="absolute top-3 left-3 z-30 w-[340px] max-w-[90vw] max-h-[calc(100vh-148px)] flex flex-col rounded-xl border border-[#9cc4c9]/32 bg-[#111c23]/86 backdrop-blur-xl shadow-[0_20px_60px_rgba(0,0,0,0.62)] overflow-hidden"
       style={{
         backgroundImage:
-          "radial-gradient(circle at 0% 0%, rgba(16,185,129,0.12), transparent 55%)",
+          "radial-gradient(circle at 0% 0%, rgba(94,234,212,0.12), transparent 58%)",
       }}
     >
       {/* Header */}
-      <div className="flex items-center justify-between px-4 py-2.5 border-b border-white/10 bg-white/[0.02]">
+      <div className="flex items-center justify-between px-4 py-2.5 border-b border-[#9cc4c9]/20 bg-[#162730]/55">
         <div className="flex items-center gap-2">
-          <div className="h-7 w-7 rounded-lg bg-emerald-500/20 border border-emerald-400/40 flex items-center justify-center text-emerald-300">
+          <div className="h-7 w-7 rounded-lg bg-[#23545c]/75 border border-[#5eead4]/45 flex items-center justify-center text-[#6ee7dc]">
             <Blocks className="h-4 w-4" />
           </div>
           <div>
-            <h2 className="text-xs font-bold text-white uppercase tracking-wider">
-              Taller de Construcción
+            <h2 className="text-xs font-bold text-[#f2e8d5] uppercase tracking-[0.1em]">
+              Catálogo de Planos
             </h2>
-            <p className="text-[10px] text-slate-400">
+            <p className="text-[10px] text-[#bfd4d7]">
               25 piezas · Pintura PBR · Mecanismos
             </p>
           </div>
         </div>
         <button
           onClick={onClose}
-          className="rounded-lg border border-white/10 bg-white/5 hover:bg-white/15 px-2 py-1 text-[11px] font-medium text-slate-200 flex items-center gap-1 cursor-pointer"
+          className="rounded-lg border border-[#9cc4c9]/25 bg-white/6 hover:bg-white/14 px-2 py-1 text-[11px] font-medium text-[#e8f1f2] flex items-center gap-1 cursor-pointer"
           title="Cerrar y bloquear ratón (Tab)"
         >
           <span>Listo</span>
@@ -325,18 +325,18 @@ export default function BuildCatalogDrawer({
       {/* Search Bar */}
       <div className="px-3 pt-2.5">
         <div className="relative">
-          <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-emerald-300/70" />
+          <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-[#6ee7dc]/80" />
           <input
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Buscar muro, cama, puerta, pistón, luz..."
-            className="w-full rounded-xl border border-white/15 bg-slate-900/90 pl-8 pr-8 py-1.5 text-xs text-white placeholder:text-slate-400 focus:outline-none focus:border-emerald-400/70"
+            className="w-full rounded-lg border border-[#9cc4c9]/25 bg-[#0c161b]/88 pl-8 pr-8 py-1.5 text-xs text-white placeholder:text-[#9cb8bc]/70 focus:outline-none focus:border-[#5eead4]/75"
           />
           {query && (
             <button
               onClick={() => setQuery("")}
-              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white cursor-pointer"
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#a9ccd1] hover:text-white cursor-pointer"
             >
               <X className="h-3.5 w-3.5" />
             </button>
@@ -345,7 +345,7 @@ export default function BuildCatalogDrawer({
       </div>
 
       {/* Category Tabs */}
-      <div className="grid grid-cols-4 gap-1 px-3 py-2 border-b border-white/10">
+      <div className="grid grid-cols-4 gap-1 px-3 py-2 border-b border-[#9cc4c9]/20">
         {CATEGORIES.map((cat) => {
           const active = !query && activeCategory === cat.id;
           return (
@@ -355,10 +355,10 @@ export default function BuildCatalogDrawer({
                 setQuery("");
                 setActiveCategory(cat.id);
               }}
-              className={`relative flex flex-col items-center justify-center gap-0.5 rounded-xl py-1.5 px-1 text-[10px] font-medium transition cursor-pointer ${
+              className={`relative flex flex-col items-center justify-center gap-0.5 rounded-lg py-1.5 px-1 text-[10px] font-semibold uppercase tracking-wide transition cursor-pointer ${
                 active
-                  ? "bg-emerald-500/25 border border-emerald-400/60 text-white shadow-inner"
-                  : "border border-transparent bg-white/[0.04] hover:bg-white/10 text-slate-300"
+                  ? "bg-gradient-to-b from-[#285e64]/90 to-[#193b42]/85 border border-[#5eead4]/75 text-white shadow-[0_0_12px_rgba(94,234,212,0.25)]"
+                  : "border border-transparent bg-white/[0.04] hover:bg-white/10 text-[#c9dde0]"
               }`}
             >
               {cat.icon}
@@ -396,9 +396,9 @@ export default function BuildCatalogDrawer({
               </div>
               <button
                 onClick={onActivatePaintTool}
-                className="flex items-center gap-1 rounded-lg bg-sky-500 hover:bg-sky-400 px-2.5 py-1.5 text-[11px] font-semibold text-slate-950 cursor-pointer"
+                className="flex items-center gap-1 rounded-lg border border-[#5eead4]/75 bg-gradient-to-r from-[#285e64] to-[#1a3f46] hover:from-[#32737a] hover:to-[#224f57] px-2.5 py-1.5 text-[11px] font-semibold text-white cursor-pointer"
               >
-                <Paintbrush className="h-3.5 w-3.5" />
+                <Paintbrush className="h-3.5 w-3.5 text-[#6ee7dc]" />
                 <span>Pintar</span>
               </button>
             </div>
@@ -498,15 +498,15 @@ export default function BuildCatalogDrawer({
         ) : (
           <>
             {!query && activeCategory === "estructuras" && (
-              <div className="mb-2 rounded-xl border border-emerald-400/25 bg-emerald-500/10 px-2.5 py-2 text-[10px] text-emerald-100 flex items-center justify-between gap-2">
+              <div className="mb-2 rounded-lg border border-[#5eead4]/32 bg-[#1a3d43]/55 px-2.5 py-2 text-[10px] text-[#daf8f5] flex items-center justify-between gap-2">
                 <span>
                   Usa <b>Estirar (N)</b> para arrastrar filas completas de pisos o muros en la cuadrícula.
                 </span>
                 <button
                   onClick={onActivateStretchTool}
-                  className="shrink-0 flex items-center gap-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 px-2 py-1 text-[10px] font-semibold text-slate-950 cursor-pointer"
+                  className="shrink-0 flex items-center gap-1 rounded-md border border-[#5eead4]/70 bg-[#285e64] hover:bg-[#32737a] px-2 py-1 text-[10px] font-semibold text-white cursor-pointer"
                 >
-                  <StretchHorizontal className="h-3 w-3" />
+                  <StretchHorizontal className="h-3 w-3 text-[#6ee7dc]" />
                   <span>Estirar</span>
                 </button>
               </div>
@@ -541,17 +541,17 @@ export default function BuildCatalogDrawer({
                       key={item.type}
                       onClick={() => onSelectPiece(item.type)}
                       title={item.description}
-                      className={`group flex flex-col justify-between rounded-xl border p-2 text-left transition cursor-pointer ${
+                      className={`group flex flex-col justify-between rounded-lg border p-2 text-left transition cursor-pointer ${
                         active
-                          ? "border-emerald-400/80 bg-emerald-500/20 shadow-[0_0_15px_rgba(16,185,129,0.2)]"
-                          : "border-white/10 bg-white/[0.04] hover:bg-white/[0.09] hover:border-white/25"
+                          ? "border-[#5eead4]/85 bg-gradient-to-br from-[#285e64]/80 to-[#18383f]/75 shadow-[0_0_15px_rgba(94,234,212,0.26)]"
+                          : "border-[#9cc4c9]/18 bg-white/[0.04] hover:bg-white/[0.09] hover:border-[#6ee7dc]/45"
                       }`}
                     >
                       <div className="flex items-start justify-between w-full">
-                        <div className="rounded-lg bg-slate-900/75 border border-white/10 p-1.5 group-hover:scale-105 transition">
+                        <div className="rounded-md bg-[#0c161c]/82 border border-[#9cc4c9]/20 p-1.5 group-hover:scale-105 transition">
                           <PieceBlueprintIcon type={item.type} />
                         </div>
-                        <span className="rounded-md bg-slate-900/90 border border-white/10 px-1.5 py-0.5 text-[10px] font-mono text-amber-300">
+                        <span className="rounded bg-[#0c161c]/88 border border-[#9cc4c9]/20 px-1.5 py-0.5 text-[10px] font-mono text-[#f2d59b]">
                           {creativeInfinite ? "∞" : item.cost}
                         </span>
                       </div>

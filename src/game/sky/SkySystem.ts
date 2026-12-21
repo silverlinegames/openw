@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { Sky } from "three/examples/jsm/objects/Sky.js";
+import { GRAPHICS_PRESETS, GraphicsQuality } from "../engine/graphicsQuality";
 import { clamp, lerp } from "../terrain/noise";
 
 export interface SkyConfig {
@@ -32,6 +33,7 @@ export class SkySystem {
 
   private lastEnvUpdateElevation = -999;
   private lastEnvUpdateAzimuth = -999;
+  private shadowMapRes = 4096;
 
   constructor(scene: THREE.Scene, renderer: THREE.WebGLRenderer) {
     this.pmremGenerator = new THREE.PMREMGenerator(renderer);
@@ -287,7 +289,7 @@ export class SkySystem {
       .addScaledVector(this.sunDirection, 2400);
     this.sunDiscMesh.lookAt(focusPos);
 
-    const worldUnitsPerTexel = (SHADOW_FRUSTUM * 2) / 4096;
+    const worldUnitsPerTexel = (SHADOW_FRUSTUM * 2) / this.shadowMapRes;
     const snapX = Math.round(focusPos.x / worldUnitsPerTexel) * worldUnitsPerTexel;
     const snapZ = Math.round(focusPos.z / worldUnitsPerTexel) * worldUnitsPerTexel;
     const snapY = Math.round(focusPos.y / worldUnitsPerTexel) * worldUnitsPerTexel;
@@ -297,6 +299,20 @@ export class SkySystem {
     this.sunLight.position
       .copy(this.sunLight.target.position)
       .addScaledVector(this.sunDirection, 185);
+  }
+
+  public setQuality(quality: GraphicsQuality, renderer: THREE.WebGLRenderer): void {
+    const preset = GRAPHICS_PRESETS[quality];
+    this.cloudMesh.visible = preset.cloudsVisible;
+    this.sunLight.castShadow = preset.shadowsEnabled;
+
+    if (preset.shadowsEnabled && this.shadowMapRes !== preset.shadowMapSize) {
+      this.shadowMapRes = preset.shadowMapSize;
+      this.sunLight.shadow.mapSize.set(preset.shadowMapSize, preset.shadowMapSize);
+      this.sunLight.shadow.map?.dispose();
+      this.sunLight.shadow.map = null;
+      renderer.shadowMap.needsUpdate = true;
+    }
   }
 
   public dispose(): void {

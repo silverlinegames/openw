@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { Water } from "three/examples/jsm/objects/Water.js";
+import { GRAPHICS_PRESETS, GraphicsQuality } from "../engine/graphicsQuality";
 import { GameTextures } from "../textures/loadTextures";
 import {
   LAGOON_CENTER,
@@ -39,6 +40,9 @@ export class WaterSystem {
   private splashAges!: Float32Array;
   private splashCursor = 0;
   private readonly splashCount = 180;
+  private mainOrigBeforeRender: THREE.Object3D["onBeforeRender"];
+  private upperOrigBeforeRender: THREE.Object3D["onBeforeRender"];
+  private reflectionFrame = 0;
 
   constructor(
     scene: THREE.Scene,
@@ -61,6 +65,7 @@ export class WaterSystem {
     this.mainWater.rotation.x = -Math.PI / 2;
     this.mainWater.position.set(55, WATER_LEVEL, 85);
     this.mainWater.material.uniforms["size"].value = 2.55;
+    this.mainOrigBeforeRender = this.mainWater.onBeforeRender;
     this.enhanceCrystalWater(this.mainWater, terrainDataTexture);
     scene.add(this.mainWater);
 
@@ -79,6 +84,7 @@ export class WaterSystem {
     this.upperRiverWater.rotation.x = -Math.PI / 2;
     this.upperRiverWater.position.set(0, UPPER_WATER_LEVEL - 0.45, -195);
     this.upperRiverWater.material.uniforms["size"].value = 2.8;
+    this.upperOrigBeforeRender = this.upperRiverWater.onBeforeRender;
     this.enhanceCrystalWater(this.upperRiverWater, terrainDataTexture);
     scene.add(this.upperRiverWater);
 
@@ -376,6 +382,7 @@ export class WaterSystem {
     mat.uniforms.uWorldSize = { value: WORLD_SIZE };
     mat.uniforms.uRipples = { value: this.ripples };
     mat.uniforms.uRippleTime = { value: 0 };
+    mat.uniforms.uUseReflection = { value: 1.0 };
 
     mat.vertexShader = mat.vertexShader
       .replace(
@@ -384,6 +391,7 @@ export class WaterSystem {
         uniform float time;
         uniform vec4 uRipples[12];
         uniform float uRippleTime;
+        uniform float uUseReflection;
         `
       )
       .replace(
@@ -422,6 +430,7 @@ export class WaterSystem {
         uniform float uWorldSize;
         uniform vec4 uRipples[12];
         uniform float uRippleTime;
+        uniform float uUseReflection;
         `
       )
       .replace(
@@ -495,8 +504,10 @@ export class WaterSystem {
         float combinedFoam = clamp(shoreFoam + clamp(rippleFoam, 0.0, 0.9), 0.0, 1.0);
         vec3 foamCol = mix(vec3(0.84, 0.93, 0.98), sunColor, 0.14);
 
-        // Deeper toned mirror reflections of sky, cliffs, trees & buildings
-        vec3 cleanReflection = mix(reflectionSample * 0.84, reflectionSample * vec3(0.58, 0.78, 0.96), 0.34);
+        // Deeper toned mirror reflections of sky, cliffs, trees & buildings (or clean sky Fresnel on Low)
+        vec3 skyFallback = mix(vec3(0.18, 0.44, 0.66), vec3(0.56, 0.76, 0.94), clamp(1.0 - theta, 0.0, 1.0));
+        vec3 mirrorCol = mix(reflectionSample * 0.84, reflectionSample * vec3(0.58, 0.78, 0.96), 0.34);
+        vec3 cleanReflection = mix(skyFallback, mirrorCol, uUseReflection);
         vec3 albedo = mix(waterLit, cleanReflection, reflectance) + specularLight * 0.95;
         albedo = mix(albedo, foamCol, combinedFoam * 0.74);
 
@@ -583,5 +594,31 @@ export class WaterSystem {
     }
     this.mistPoints.geometry.attributes.position.needsUpdate = true;
     this.mistPoints.geometry.attributes.aAge.needsUpdate = true;
+  }
+
+  public setQuality(quality: GraphicsQuality): void {
+    const mode = GRAPHICS_PRESETS[quality].waterReflection;
+    const useMainRefl = mode === "off" ? 0.0 : 1.0;
+    const useUpperRefl = mode === "full" ? 1.0 : 0.0;
+
+    this.mainWater.material.uniforms.uUseReflection.value = useMainRefl;
+    this.upperRiverWater.material.uniforms.uUseReflection.value = useUpperRefl;
+
+    if (mode === "full") {
+      this.mainWater.onBeforeRender = this.mainOrigBeforeRender;
+      this.upperRiverWater.onBeforeRender = this.upperOrigBeforeRender;
+    } else if (mode === "throttled") {
+      const mainOrig = this.mainOrigBeforeRender;
+      this.mainWater.onBeforeRender = (renderer, scene, camera, geometry, material, group) => {
+        this.reflectionFrame++;
+        if (this.reflectionFrame % 2 === 0) {
+          mainOrig.call(this.mainWater, renderer, scene, camera, geometry, material, group);
+        }
+      };
+      this.upperRiverWater.onBeforeRender = () => {};
+    } else {
+      this.mainWater.onBeforeRender = () => {};
+      this.upperRiverWater.onBeforeRender = () => {};
+    }
   }
 }

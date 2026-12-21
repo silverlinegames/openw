@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { GRAPHICS_PRESETS, GraphicsQuality } from "../engine/graphicsQuality";
 import { mulberry32 } from "../terrain/noise";
 import {
   HALF_WORLD,
@@ -283,6 +284,15 @@ export class GrassSystem {
     }
 
     void HALF_WORLD;
+  }
+
+  public setQuality(quality: GraphicsQuality): void {
+    const preset = GRAPHICS_PRESETS[quality];
+    const targetCount = Math.max(1, Math.round(BLADES_PER_TILE * preset.grassDensity));
+    for (const tile of this.tiles) {
+      tile.mesh.count = targetCount;
+      tile.mesh.receiveShadow = preset.grassReceiveShadow;
+    }
   }
 
   private createGrassBladeGeometry(): THREE.BufferGeometry {
