@@ -50,8 +50,8 @@ const CATEGORIES: {
   icon: React.ReactNode;
 }[] = [
   { id: "estructuras", label: "Estructuras", count: 10, icon: <Blocks className="h-3.5 w-3.5" /> },
-  { id: "muebles", label: "Muebles", count: 8, icon: <Armchair className="h-3.5 w-3.5" /> },
-  { id: "interactivos", label: "Controles", count: 7, icon: <Cpu className="h-3.5 w-3.5" /> },
+  { id: "muebles", label: "Muebles", count: 11, icon: <Armchair className="h-3.5 w-3.5" /> },
+  { id: "interactivos", label: "Controles", count: 8, icon: <Cpu className="h-3.5 w-3.5" /> },
   { id: "materiales", label: "Pintura", icon: <Paintbrush className="h-3.5 w-3.5" /> },
 ];
 
@@ -255,6 +255,37 @@ function PieceBlueprintIcon({ type }: { type: BuildPieceType }) {
           <path d="M12 10a9 9 0 0 1 12 0" strokeDasharray="2 2" />
         </svg>
       );
+    case "wall_lantern":
+      return (
+        <svg viewBox="0 0 36 36" className="w-7 h-7 text-amber-300" fill="none" stroke={stroke} strokeWidth="1.8">
+          <line x1="9" y1="8" x2="9" y2="26" strokeWidth="2.4" />
+          <line x1="9" y1="12" x2="21" y2="12" />
+          <rect x="16" y="13" width="10" height="12" rx="1.5" fill="#fde68a" fillOpacity="0.45" />
+        </svg>
+      );
+    case "campfire":
+      return (
+        <svg viewBox="0 0 36 36" className="w-7 h-7 text-orange-400" fill="none" stroke={stroke} strokeWidth="1.8">
+          <path d="M18 6c4 6 7 9 7 14a7 7 0 0 1-14 0c0-5 3-8 7-14z" fill="#fb923c" fillOpacity="0.45" />
+          <line x1="8" y1="28" x2="28" y2="24" stroke="#a16207" strokeWidth="2.6" />
+          <line x1="8" y1="24" x2="28" y2="28" stroke="#a16207" strokeWidth="2.6" />
+        </svg>
+      );
+    case "ceiling_light":
+      return (
+        <svg viewBox="0 0 36 36" className="w-7 h-7 text-amber-200" fill="none" stroke={stroke} strokeWidth="1.8">
+          <ellipse cx="18" cy="12" rx="11" ry="4" fill="#fef08a" fillOpacity="0.38" />
+          <line x1="11" y1="19" x2="9" y2="26" strokeDasharray="2 2" />
+          <line x1="18" y1="20" x2="18" y2="28" strokeDasharray="2 2" />
+          <line x1="25" y1="19" x2="27" y2="26" strokeDasharray="2 2" />
+        </svg>
+      );
+    case "neon_bar":
+      return (
+        <svg viewBox="0 0 36 36" className="w-7 h-7 text-cyan-300" fill="none" stroke={stroke} strokeWidth="1.8">
+          <rect x="4" y="14" width="28" height="8" rx="4" fill="#22d3ee" fillOpacity="0.48" />
+        </svg>
+      );
   }
 }
 
@@ -308,7 +339,7 @@ export default function BuildCatalogDrawer({
               Catálogo de Planos
             </h2>
             <p className="text-[10px] text-[#bfd4d7]">
-              25 piezas · Pintura PBR · Mecanismos
+              29 piezas · 10 materiales PBR · Luces
             </p>
           </div>
         </div>
@@ -407,7 +438,7 @@ export default function BuildCatalogDrawer({
               <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 mb-1.5">
                 Material Base
               </div>
-              <div className="grid grid-cols-3 gap-1.5">
+              <div className="grid grid-cols-2 gap-1.5">
                 {MATERIAL_PRESETS.map((mat) => {
                   const active = paintMaterial === mat.id;
                   return (

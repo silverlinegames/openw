@@ -22,6 +22,10 @@ export type BuildPieceType =
   | "bed"
   | "shelf"
   | "lamp"
+  | "wall_lantern"
+  | "campfire"
+  | "ceiling_light"
+  | "neon_bar"
   | "crate"
   | "bench"
   | "barrel"
@@ -34,7 +38,17 @@ export type BuildPieceType =
   | "actuator"
   | "rotor";
 
-export type MaterialId = "wood" | "stone" | "metal" | "glass" | "plastic";
+export type MaterialId =
+  | "wood"
+  | "darkwood"
+  | "stone"
+  | "brick"
+  | "concrete"
+  | "metal"
+  | "glass"
+  | "tintedglass"
+  | "plastic"
+  | "gold";
 export type FinishType = "matte" | "satin" | "glossy";
 
 export interface MaterialPreset {
@@ -49,35 +63,75 @@ export interface MaterialPreset {
 export const MATERIAL_PRESETS: MaterialPreset[] = [
   {
     id: "wood",
-    label: "Madera",
+    label: "Madera Roble",
     baseRoughness: 0.78,
     metalness: 0.02,
     opacity: 1.0,
     defaultColor: "#ffffff",
   },
   {
+    id: "darkwood",
+    label: "Nogal / Cedro",
+    baseRoughness: 0.74,
+    metalness: 0.02,
+    opacity: 1.0,
+    defaultColor: "#ffffff",
+  },
+  {
     id: "stone",
-    label: "Piedra",
+    label: "Piedra Roca",
     baseRoughness: 0.88,
     metalness: 0.04,
     opacity: 1.0,
     defaultColor: "#d6d4cf",
   },
   {
-    id: "metal",
-    label: "Metal",
-    baseRoughness: 0.34,
-    metalness: 0.85,
+    id: "brick",
+    label: "Piedra Sillar",
+    baseRoughness: 0.84,
+    metalness: 0.03,
     opacity: 1.0,
-    defaultColor: "#cfd8e3",
+    defaultColor: "#f0e8da",
+  },
+  {
+    id: "concrete",
+    label: "Concreto",
+    baseRoughness: 0.68,
+    metalness: 0.04,
+    opacity: 1.0,
+    defaultColor: "#f3f2ee",
+  },
+  {
+    id: "metal",
+    label: "Acero",
+    baseRoughness: 0.34,
+    metalness: 0.86,
+    opacity: 1.0,
+    defaultColor: "#d4dde8",
   },
   {
     id: "glass",
-    label: "Vidrio",
-    baseRoughness: 0.08,
-    metalness: 0.1,
-    opacity: 0.44,
-    defaultColor: "#bfe8f7",
+    label: "Cristal Claro",
+    baseRoughness: 0.04,
+    metalness: 0.05,
+    opacity: 0.32,
+    defaultColor: "#d8f3ff",
+  },
+  {
+    id: "tintedglass",
+    label: "Cristal Ahumado",
+    baseRoughness: 0.06,
+    metalness: 0.14,
+    opacity: 0.56,
+    defaultColor: "#334e5e",
+  },
+  {
+    id: "gold",
+    label: "Latón / Oro",
+    baseRoughness: 0.24,
+    metalness: 0.92,
+    opacity: 1.0,
+    defaultColor: "#e6b85c",
   },
   {
     id: "plastic",
@@ -581,6 +635,78 @@ export const BUILD_CATALOG: BuildPieceDef[] = [
       { w: 0.46, h: 0.38, d: 0.46, offset: [0, 0.42, 0], role: "glow" },
     ],
     colliders: [{ hx: 0.24, hy: 0.3, hz: 0.24, offset: [0, 0.3, 0] }],
+  },
+  {
+    type: "wall_lantern",
+    category: "muebles",
+    label: "Farol de Pared",
+    description: "Aplique cálido colonial para fachadas y muros",
+    cost: 2,
+    defaultMaterial: "metal",
+    scalable: true,
+    footprint: { hx: 0.25, hz: 0.25 },
+    interactiveKind: "lamp",
+    isControlTarget: true,
+    visuals: [
+      { w: 0.18, h: 0.34, d: 0.08, offset: [0, 0.36, -0.14], role: "trim" },
+      { w: 0.1, h: 0.08, d: 0.30, offset: [0, 0.46, 0.0], role: "trim" },
+      { w: 0.24, h: 0.32, d: 0.24, offset: [0, 0.26, 0.14], role: "glow" },
+      { w: 0.32, h: 0.06, d: 0.32, offset: [0, 0.44, 0.14], role: "trim" },
+    ],
+    colliders: [{ hx: 0.2, hy: 0.28, hz: 0.22, offset: [0, 0.32, 0.06] }],
+  },
+  {
+    type: "campfire",
+    category: "muebles",
+    label: "Fogata / Brasero",
+    description: "Hoguera rústica con piedras y luz cálida parpadeante",
+    cost: 3,
+    defaultMaterial: "stone",
+    scalable: true,
+    footprint: { hx: 0.72, hz: 0.72 },
+    interactiveKind: "lamp",
+    isControlTarget: true,
+    visuals: [
+      { shape: "cylinder", w: 0.68, h: 0.22, d: 0.68, offset: [0, 0.11, 0], role: "primary" },
+      { w: 0.85, h: 0.14, d: 0.16, offset: [0, 0.24, 0], rotY: 0.4, role: "trim" },
+      { w: 0.85, h: 0.14, d: 0.16, offset: [0, 0.24, 0], rotY: -0.9, role: "trim" },
+      { shape: "cylinder", w: 0.22, h: 0.54, d: 0.22, offset: [0, 0.44, 0], role: "glow" },
+    ],
+    colliders: [{ hx: 0.62, hy: 0.26, hz: 0.62, offset: [0, 0.26, 0] }],
+  },
+  {
+    type: "ceiling_light",
+    category: "muebles",
+    label: "Luz de Techo",
+    description: "Plafón moderno de luz suave para interiores",
+    cost: 2,
+    defaultMaterial: "concrete",
+    scalable: true,
+    footprint: { hx: 0.55, hz: 0.55 },
+    interactiveKind: "lamp",
+    isControlTarget: true,
+    visuals: [
+      { shape: "cylinder", w: 0.52, h: 0.1, d: 0.52, offset: [0, 0.08, 0], role: "trim" },
+      { shape: "cylinder", w: 0.42, h: 0.08, d: 0.42, offset: [0, 0.02, 0], role: "glow" },
+    ],
+    colliders: [{ hx: 0.48, hy: 0.1, hz: 0.48, offset: [0, 0.06, 0] }],
+  },
+  {
+    type: "neon_bar",
+    category: "interactivos",
+    label: "Barra LED Neón",
+    description: "Luminaria lineal moderna color cian controlable con F",
+    cost: 2,
+    defaultMaterial: "metal",
+    scalable: true,
+    footprint: { hx: 1.0, hz: 0.18 },
+    interactiveKind: "lamp",
+    isControlTarget: true,
+    visuals: [
+      { w: 2.0, h: 0.12, d: 0.18, offset: [0, 0.12, 0], role: "trim" },
+      { w: 1.92, h: 0.09, d: 0.14, offset: [0, 0.06, 0], role: "glow" },
+    ],
+    colliders: [{ hx: 1.0, hy: 0.1, hz: 0.14, offset: [0, 0.1, 0] }],
   },
   {
     type: "actuator",

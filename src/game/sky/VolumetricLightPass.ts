@@ -2,12 +2,19 @@ import * as THREE from "three";
 import { FullScreenQuad, Pass } from "three/examples/jsm/postprocessing/Pass.js";
 import { WATER_LEVEL, WATERFALL_POS } from "../terrain/worldData";
 
+/**
+ * Physically-motivated Volumetric Light Pass combining:
+ * 1) Jittered raymarching against the DirectionalLight's single-channel DepthTexture shadow map
+ *    (real 3D sunbeams & occluded shafts through trees, cliffs, and buildings).
+ * 2) Screen-space crepuscular rays past distant mountain ridges outside the shadow frustum.
+ * 3) Height-attenuated atmospheric scattering & waterfall mist illumination.
+ */
 export class VolumetricLightPass extends Pass {
   private fsQuad: FullScreenQuad;
   private material: THREE.ShaderMaterial;
 
-  public steps = 28;
-  public intensity = 0.85;
+  public steps = 22;
+  public intensity = 0.42;
 
   private sunScreenPos = new THREE.Vector3();
   private camForward = new THREE.Vector3();
@@ -26,8 +33,8 @@ export class VolumetricLightPass extends Pass {
         uCameraMatrixWorld: { value: new THREE.Matrix4() },
         uCameraPos: { value: new THREE.Vector3() },
         uSunDir: { value: new THREE.Vector3(0, 1, 0) },
-        uSunColor: { value: new THREE.Color(0xfff6e8) },
-        uSkyColor: { value: new THREE.Color(0x6398dc) },
+        uSunColor: { value: new THREE.Color(0xfff5e6) },
+        uSkyColor: { value: new THREE.Color(0x5f94d8) },
         uSunScreenPos: { value: new THREE.Vector2(0.5, 0.5) },
         uSunVisibleInFront: { value: 0.0 },
         uWaterLevel: { value: WATER_LEVEL },
@@ -38,8 +45,8 @@ export class VolumetricLightPass extends Pass {
             WATERFALL_POS.z + 5.0
           ),
         },
-        uSteps: { value: 28 },
-        uIntensity: { value: 0.85 },
+        uSteps: { value: 20 },
+        uIntensity: { value: 0.72 },
         uTime: { value: 0.0 },
       },
       vertexShader: /* glsl */ `
@@ -72,20 +79,13 @@ export class VolumetricLightPass extends Pass {
         varying vec2 vUv;
 
         const float PI = 3.14159265359;
-        const float UnpackDownscale = 255.0 / 256.0;
-        const vec4 PackFactors = vec4(1.0, 256.0, 65536.0, 16777216.0);
-        const vec4 UnpackFactors4 = vec4(UnpackDownscale / PackFactors.rgb, 1.0 / PackFactors.a);
 
-        float unpackDepth(vec4 v) {
-          return dot(v, UnpackFactors4);
-        }
-
-        // Interleaved Gradient Noise for banding-free raymarching
+        // Interleaved Gradient Noise for banding-free smooth raymarching
         float ign(vec2 pixel) {
           return fract(52.9829189 * fract(dot(pixel, vec2(0.06711056, 0.00583715))));
         }
 
-        // Henyey-Greenstein phase function for Mie scattering
+        // Henyey-Greenstein phase function for realistic Mie forward sun scattering
         float phaseHG(float cosTheta, float g) {
           float g2 = g * g;
           float denom = max(0.001, 1.0 + g2 - 2.0 * g * cosTheta);
@@ -100,22 +100,21 @@ export class VolumetricLightPass extends Pass {
         }
 
         float sampleShadowVisibility(vec3 worldPos) {
-          if (uHasShadowMap < 0.5) return 1.0;
+          if (uHasShadowMap < 0.5) return 0.72;
           vec4 shadowCoord = uShadowMatrix * vec4(worldPos, 1.0);
           vec3 proj = shadowCoord.xyz / shadowCoord.w;
 
-          // Outside directional shadow frustum -> smoothly return sunlit air
           if (proj.x < 0.0 || proj.x > 1.0 || proj.y < 0.0 || proj.y > 1.0 || proj.z > 1.0) {
             return 0.72;
           }
 
-          // Smooth fade near shadow frustum edges
           float edgeX = min(proj.x, 1.0 - proj.x);
           float edgeY = min(proj.y, 1.0 - proj.y);
           float edgeFade = smoothstep(0.0, 0.08, min(edgeX, edgeY));
 
-          float mapDepth = unpackDepth(texture2D(tShadowMap, proj.xy));
-          float lit = (proj.z - 0.00055 <= mapDepth) ? 1.0 : 0.0;
+          // Three.js WebGL2 PCFSoftShadowMap writes raw linear/NDC [0..1] depth into depthTexture.r
+          float mapDepth = texture2D(tShadowMap, proj.xy).r;
+          float lit = (proj.z - 0.0006 <= mapDepth) ? 1.0 : 0.0;
           return mix(0.72, lit, edgeFade);
         }
 
@@ -128,64 +127,71 @@ export class VolumetricLightPass extends Pass {
           float sceneDist = length(rayVec);
           vec3 rayDir = rayVec / max(sceneDist, 0.0001);
 
-          // March up to 145m (covers 72m shadow frustum + surrounding valley)
           bool isSky = depth >= 0.9999;
-          float maxMarchDist = isSky ? 145.0 : min(sceneDist, 145.0);
+          float maxMarchDist = isSky ? 135.0 : min(sceneDist, 135.0);
 
           float cosTheta = dot(rayDir, normalize(uSunDir));
-          float phase = phaseHG(cosTheta, 0.76) * 0.68 + phaseHG(cosTheta, 0.28) * 0.32;
+          // Smooth restrained Mie forward-scatter lobe (avoid blinding whiteout cone near sun)
+          float phase = phaseHG(cosTheta, 0.56) * 0.65 + phaseHG(cosTheta, 0.20) * 0.35;
 
-          float dither = ign(gl_FragCoord.xy + fract(uTime * 1.7) * 17.0);
+          float dither = ign(gl_FragCoord.xy + fract(uTime * 1.3) * 19.0);
           float stepSize = maxMarchDist / float(uSteps);
 
           float sunAccum = 0.0;
           float skyAccum = 0.0;
           float opticalDepth = 0.0;
 
-          for (int i = 0; i < 32; i++) {
+          for (int i = 0; i < 24; i++) {
             if (i >= uSteps) break;
             float t = (float(i) + dither) * stepSize;
             vec3 p = uCameraPos + rayDir * t;
 
-            // Exponential height fog + localized waterfall valley mist
+            // Delicate morning air density + illuminated waterfall spray mist
             float heightAboveWater = max(0.0, p.y - uWaterLevel);
-            float baseDensity = 0.0036 * exp(-heightAboveWater * 0.034);
+            float baseDensity = 0.0012 * exp(-heightAboveWater * 0.042);
 
             float distToFall = length(p - uWaterfallPos);
-            float mistBoost = 0.011 * exp(-distToFall * distToFall / 650.0);
+            float mistBoost = 0.0052 * exp(-distToFall * distToFall / 460.0);
             float density = baseDensity + mistBoost;
 
             float vis = sampleShadowVisibility(p);
             float stepScatter = density * stepSize;
 
             sunAccum += vis * stepScatter;
-            skyAccum += stepScatter * 0.22;
+            skyAccum += stepScatter * 0.08;
             opticalDepth += stepScatter;
           }
 
-          // Screen-space crepuscular rays for distant mountain ridges & cliffs beyond shadow frustum
+          // Subtle crepuscular god rays through mountain gaps & tree crowns (never washes out terrain/sky)
           float crepuscular = 0.0;
           if (uSunVisibleInFront > 0.01) {
-            vec2 deltaUv = (vUv - uSunScreenPos) * (0.72 / 12.0);
-            vec2 sampleUv = vUv;
+            vec2 deltaUv = (vUv - uSunScreenPos) * (0.62 / 12.0);
+            vec2 sampleUv = vUv - deltaUv * (0.4 + dither * 0.6);
             float illumDecay = 1.0;
+            float occCount = 0.0;
             for (int j = 0; j < 12; j++) {
               sampleUv -= deltaUv;
               if (sampleUv.x < 0.0 || sampleUv.x > 1.0 || sampleUv.y < 0.0 || sampleUv.y > 1.0) break;
               float d = texture2D(tDepth, sampleUv).r;
               float skyMask = smoothstep(0.994, 0.9999, d);
               crepuscular += skyMask * illumDecay;
-              illumDecay *= 0.88;
+              occCount += illumDecay;
+              illumDecay *= 0.87;
             }
-            crepuscular /= 12.0;
-            float sunHalo = pow(max(0.0, cosTheta), 6.0);
-            crepuscular *= sunHalo * uSunVisibleInFront * 0.34;
+            crepuscular /= max(occCount, 1.0);
+            float sunHalo = pow(max(0.0, cosTheta), 9.0);
+            // Attenuate on pure open sky so rays pop where terrain/trees partially occlude the sun
+            float rayContrast = isSky ? 0.25 : 1.0;
+            crepuscular *= sunHalo * uSunVisibleInFront * rayContrast * 0.14;
           }
 
-          vec3 sunScatter = uSunColor * (sunAccum * phase * 2.35 + crepuscular) * uIntensity;
-          vec3 skyScatter = uSkyColor * skyAccum * 0.45 * uIntensity;
+          vec3 sunScatter = min(
+            uSunColor * (sunAccum * phase * 0.72 + crepuscular) * uIntensity,
+            vec3(0.14)
+          );
+          vec3 skyScatter = min(uSkyColor * skyAccum * 0.12 * uIntensity, vec3(0.03));
 
-          float transmittance = exp(-opticalDepth * 0.42 * uIntensity);
+          float transmittance = exp(-opticalDepth * 0.14 * uIntensity);
           vec3 finalCol = baseColor.rgb * transmittance + sunScatter + skyScatter;
 
           gl_FragColor = vec4(finalCol, baseColor.a);
@@ -216,18 +222,19 @@ export class VolumetricLightPass extends Pass {
     u.uIntensity.value = this.intensity;
     u.uTime.value = elapsed;
 
-    if (sunLight.shadow.map && sunLight.shadow.map.texture) {
-      u.tShadowMap.value = sunLight.shadow.map.texture;
+    // Bind shadow DepthTexture ONLY when compareFunction is null (PCFSoftShadowMap)
+    const depthTex = sunLight.shadow.map?.depthTexture ?? null;
+    if (sunLight.castShadow && depthTex && depthTex.compareFunction === null) {
+      u.tShadowMap.value = depthTex;
       u.uHasShadowMap.value = 1.0;
       u.uShadowMatrix.value.copy(sunLight.shadow.matrix);
     } else {
       u.uHasShadowMap.value = 0.0;
     }
 
-    // Project distant sun position into screen UV for crepuscular rays
     camera.getWorldDirection(this.camForward);
     const sunDot = this.camForward.dot(sunDirection);
-    if (sunDot > 0.05) {
+    if (sunDot > 0.04) {
       this.sunScreenPos
         .copy(camera.position)
         .addScaledVector(sunDirection, 1000)
@@ -236,7 +243,7 @@ export class VolumetricLightPass extends Pass {
         this.sunScreenPos.x * 0.5 + 0.5,
         this.sunScreenPos.y * 0.5 + 0.5
       );
-      u.uSunVisibleInFront.value = THREE.MathUtils.smoothstep(sunDot, 0.05, 0.35);
+      u.uSunVisibleInFront.value = THREE.MathUtils.smoothstep(sunDot, 0.04, 0.34);
     } else {
       u.uSunVisibleInFront.value = 0.0;
     }

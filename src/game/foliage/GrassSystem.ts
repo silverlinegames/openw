@@ -7,9 +7,9 @@ import {
   WORLD_SIZE,
 } from "../terrain/worldData";
 
-const TILE_SIZE = 36;
-const GRID_RADIUS = 1; // 3x3 tiles = 108m x 108m active grass zone around player
-const BLADES_PER_TILE = 11200; // 9 * 11200 = 100,800 taller fine 3D blades around player
+const TILE_SIZE = 34;
+const GRID_RADIUS = 1; // 3x3 tiles = 102m x 102m active grass zone around player
+const BLADES_PER_TILE = 5200; // 9 * 5200 = 46,800 3-blade grass TUFTS (~140,400 visual blades, silky FPS!)
 
 export interface BuildFootprint {
   x: number;
@@ -22,7 +22,7 @@ export interface BuildFootprint {
 const MASK_RES = 512;
 
 export class GrassSystem {
-  private group = new THREE.Group();
+  public group = new THREE.Group();
   private tiles: {
     mesh: THREE.InstancedMesh;
     gx: number;
@@ -121,37 +121,46 @@ export class GrassSystem {
           vec4 tileOrigin = modelMatrix * vec4(0.0, 0.0, 0.0, 1.0);
           vec2 bladeXZ = tileOrigin.xz + aBladeOffset.xy;
 
-          // Sample terrain height, slope, and grass biome weight
-          vec2 terrainUV = (bladeXZ / uWorldSize) + 0.5;
-          vec4 tData = texture2D(uTerrainData, clamp(terrainUV, 0.001, 0.999));
-          float groundY = tData.r;
-          float slopeY = tData.g;
-          float grassWeight = tData.b;
-
-          // Deterministic per-world-blade hash for organic variation
-          float hRand = hash12(floor(bladeXZ * 5.0));
-          float hRand2 = hash12(floor(bladeXZ * 5.0) + 17.3);
-
-          // Hide blades underwater, on steep rocky cliffs, outside grass biomes, or under buildings
-          float buildMask = texture2D(uBuildMask, clamp(terrainUV, 0.001, 0.999)).r;
-          float validBuild = 1.0 - smoothstep(0.05, 0.42, buildMask);
-          float validHeight = smoothstep(uWaterLevel + 0.18, uWaterLevel + 0.85, groundY);
-          float validSlope = smoothstep(0.79, 0.90, slopeY);
-          float validBiome = smoothstep(0.24, 0.52, grassWeight);
-
-          // Fade cleanly near outer grass radius (46m..54m from player)
+          // Early distance fade & cull cleanly near outer radius (34m..45m from player)
           float distToPlayer = length(bladeXZ - uPlayerPos.xz);
-          float distFade = 1.0 - smoothstep(42.0, 54.0, distToPlayer);
+          float distFade = 1.0 - smoothstep(34.0, 45.0, distToPlayer);
+          float bladeScale = 0.0;
+          float hRand = 0.0;
+          float hRand2 = 0.0;
+          float groundY = 0.0;
 
-          float bladeScale = validHeight * validSlope * validBiome * validBuild * distFade;
-          // Thin out slightly on sparse patches
-          if (hRand > grassWeight * 1.15 + 0.12) bladeScale = 0.0;
+          if (distFade > 0.01) {
+            vec2 terrainUV = (bladeXZ / uWorldSize) + 0.5;
+            vec4 tData = texture2D(uTerrainData, clamp(terrainUV, 0.001, 0.999));
+            groundY = tData.r;
+            float slopeY = tData.g;
+            float grassWeight = tData.b;
 
+            hRand = hash12(floor(bladeXZ * 5.0));
+            hRand2 = hash12(floor(bladeXZ * 5.0) + 17.3);
+
+            float buildMask = texture2D(uBuildMask, clamp(terrainUV, 0.001, 0.999)).r;
+            float validBuild = 1.0 - smoothstep(0.05, 0.42, buildMask);
+            float validTrail = 1.0 - smoothstep(0.18, 0.58, tData.a); // Clear dirt trails cleanly!
+            float validHeight = smoothstep(uWaterLevel + 0.18, uWaterLevel + 0.85, groundY);
+            float validSlope = smoothstep(0.79, 0.90, slopeY);
+            float validBiome = smoothstep(0.24, 0.52, grassWeight);
+
+            bladeScale = validHeight * validSlope * validBiome * validBuild * validTrail * distFade;
+            if (hRand > grassWeight * 1.18 + 0.15) bladeScale = 0.0;
+          }
+
+          if (bladeScale <= 0.005) {
+            transformed = vec3(aBladeOffset.x, -50.0, aBladeOffset.y);
+            vBladeH = 0.0;
+            vBladeTint = vec3(0.0);
+            vTipGlow = 0.0;
+          } else {
           float tY = clamp(position.y / 1.08, 0.0, 1.0); // 0 at root, 1 at tip
           vBladeH = tY;
 
-          float heightMult = mix(0.64, 1.28, hRand2) * bladeScale;
-          float widthMult = mix(0.85, 1.25, hRand);
+          float heightMult = mix(0.42, 0.72, hRand2) * bladeScale;
+          float widthMult = mix(0.95, 1.38, hRand);
 
           // Rotate blade around Y by seed
           float yaw = aBladeOffset.z * 6.2831853;
@@ -201,11 +210,12 @@ export class GrassSystem {
           // Translate into tile-local space so tile modelMatrix puts it at worldPos
           transformed = vec3(aBladeOffset.x + rotP.x, groundY + rotP.y - 0.03, aBladeOffset.y + rotP.z);
 
-          // Color tint variation (rich deep forest-meadow green to sunlit warm olive tips)
-          vec3 baseGreen = mix(vec3(0.06, 0.16, 0.03), vec3(0.11, 0.24, 0.05), hRand);
-          vec3 tipGreen = mix(vec3(0.22, 0.42, 0.09), vec3(0.36, 0.50, 0.12), hRand2);
+          // Clean warm alpine meadow palette (matches golden-green sunlit plains)
+          vec3 baseGreen = mix(vec3(0.09, 0.17, 0.04), vec3(0.14, 0.23, 0.06), hRand);
+          vec3 tipGreen = mix(vec3(0.28, 0.40, 0.11), vec3(0.42, 0.50, 0.16), hRand2);
           vBladeTint = mix(baseGreen, tipGreen, tY);
           vTipGlow = pow(tY, 1.8) * (0.5 + 0.5 * gust1);
+          }
           `
         );
 
@@ -295,41 +305,47 @@ export class GrassSystem {
     }
   }
 
+  /**
+   * Builds a 3-blade radiating grass TUFT (9 verts, 3 triangles total!) —
+   * gives 3× fuller meadow coverage at the EXACT same draw count & GPU cost!
+   */
   private createGrassBladeGeometry(): THREE.BufferGeometry {
-    // Tapered 4-segment taller blade of height ~1.08m, base width ~0.048m
-    const positions = new Float32Array([
-      -0.024, 0.0, 0.0,
-      0.024, 0.0, 0.0,
-      -0.020, 0.28, 0.0,
-      0.020, 0.28, 0.0,
-      -0.015, 0.56, 0.0,
-      0.015, 0.56, 0.0,
-      -0.008, 0.84, 0.0,
-      0.008, 0.84, 0.0,
-      0.0, 1.08, 0.0,
-    ]);
-    const normals = new Float32Array([
-      0, 0.25, 1,
-      0, 0.25, 1,
-      0, 0.32, 1,
-      0, 0.32, 1,
-      0, 0.42, 1,
-      0, 0.42, 1,
-      0, 0.55, 1,
-      0, 0.55, 1,
-      0, 0.72, 1,
-    ]);
-    const indices = [
-      0, 1, 2, 1, 3, 2,
-      2, 3, 4, 3, 5, 4,
-      4, 5, 6, 5, 7, 6,
-      6, 7, 8,
+    const pos: number[] = [];
+    const norm: number[] = [];
+    const idx: number[] = [];
+
+    const blades = [
+      { ox: 0.0, oz: 0.0, ang: 0.0, h: 1.08, lean: 0.14, w: 0.056 },
+      { ox: -0.10, oz: 0.06, ang: 2.15, h: 0.92, lean: 0.22, w: 0.052 },
+      { ox: 0.11, oz: 0.05, ang: -2.05, h: 0.98, lean: 0.20, w: 0.052 },
     ];
 
+    blades.forEach((b, bi) => {
+      const base = bi * 3;
+      const ca = Math.cos(b.ang);
+      const sa = Math.sin(b.ang);
+      const lx = b.w * ca;
+      const lz = b.w * sa;
+      const tipX = b.ox - sa * b.lean;
+      const tipZ = b.oz + ca * b.lean;
+
+      pos.push(
+        b.ox - lx, 0.0, b.oz - lz,
+        b.ox + lx, 0.0, b.oz + lz,
+        tipX, b.h, tipZ
+      );
+      norm.push(
+        0, 0.85, 0.35,
+        0, 0.85, 0.35,
+        0, 0.96, 0.25
+      );
+      idx.push(base, base + 1, base + 2);
+    });
+
     const geo = new THREE.BufferGeometry();
-    geo.setAttribute("position", new THREE.BufferAttribute(positions, 3));
-    geo.setAttribute("normal", new THREE.BufferAttribute(normals, 3));
-    geo.setIndex(indices);
+    geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+    geo.setAttribute("normal", new THREE.Float32BufferAttribute(norm, 3));
+    geo.setIndex(idx);
     return geo;
   }
 

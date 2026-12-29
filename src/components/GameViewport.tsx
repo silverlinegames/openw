@@ -652,13 +652,19 @@ export default function GameViewport() {
 
       {/* ======================= MAIN MENU / PAUSE (Recreated from Reference) ======================= */}
       {!loading && !errorMsg && !hud.isPlaying && (
-        <div className="absolute inset-0 z-30 flex flex-col justify-between overflow-hidden">
-          {/* Subtle atmospheric vignette keeping 3D valley bright on right/center */}
+        <div className="absolute inset-0 z-30 flex flex-col justify-between overflow-hidden bg-[#0d171c]">
+          {/* Fixed real in-game construction screenshot background */}
+          <img
+            src="./textures/menu_bg.jpg"
+            alt="Terra Viva — Cabaña real junto a la laguna y cascada"
+            className="pointer-events-none absolute inset-0 w-full h-full object-cover object-center select-none"
+          />
+          {/* Subtle atmospheric vignette keeping left menu readable and cabin sharp on right */}
           <div
             className="pointer-events-none absolute inset-0"
             style={{
               background:
-                "linear-gradient(90deg, rgba(10,18,22,0.58) 0%, rgba(10,18,22,0.22) 34%, rgba(10,18,22,0.04) 68%, rgba(10,18,22,0.26) 100%)",
+                "linear-gradient(90deg, rgba(10,18,22,0.72) 0%, rgba(10,18,22,0.34) 35%, rgba(10,18,22,0.06) 68%, rgba(10,18,22,0.28) 100%)",
             }}
           />
 

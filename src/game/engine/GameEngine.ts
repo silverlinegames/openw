@@ -24,6 +24,7 @@ import { clamp } from "../terrain/noise";
 import { TerrainSystem } from "../terrain/TerrainSystem";
 import {
   EAST_LAKE_CENTER,
+  getJungleFactor,
   getTerrainHeight,
   WATER_LEVEL,
 } from "../terrain/worldData";
@@ -139,6 +140,7 @@ export class GameEngine {
   private playerSplashCooldown = 0;
   private graphicsQuality: GraphicsQuality = "high";
   private bloomEnabled = true;
+  private didRenderInitialFrame = false;
 
   constructor(container: HTMLElement, onHudUpdate: (hud: HudSnapshot) => void) {
     this.container = container;
@@ -151,35 +153,45 @@ export class GameEngine {
       antialias: true,
       powerPreference: "high-performance",
     });
+    const initPixelRatio = Math.min(window.devicePixelRatio, 1.5);
     this.renderer.setSize(width, height);
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    this.renderer.setPixelRatio(initPixelRatio);
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 0.76;
+    this.renderer.toneMappingExposure = 0.63;
     container.appendChild(this.renderer.domElement);
 
     this.scene = new THREE.Scene();
     this.camera = new THREE.PerspectiveCamera(62, width / height, 0.15, 4500);
 
-    // HDR HalfFloat render target with DepthTexture for realistic bloom + volumetric light
-    const depthTexture = new THREE.DepthTexture(width, height, THREE.UnsignedIntType);
-    const composerTarget = new THREE.WebGLRenderTarget(width, height, {
-      type: THREE.HalfFloatType,
-      depthBuffer: true,
-      depthTexture,
-    });
+    // HDR HalfFloat render target with DepthTexture for realistic volumetric god rays + subtle optical bloom
+    const depthTexture = new THREE.DepthTexture(
+      Math.max(1, Math.round(width * initPixelRatio)),
+      Math.max(1, Math.round(height * initPixelRatio)),
+      THREE.UnsignedIntType
+    );
+    const composerTarget = new THREE.WebGLRenderTarget(
+      Math.max(1, Math.round(width * initPixelRatio)),
+      Math.max(1, Math.round(height * initPixelRatio)),
+      {
+        type: THREE.HalfFloatType,
+        depthBuffer: true,
+        depthTexture,
+      }
+    );
     this.composer = new EffectComposer(this.renderer, composerTarget);
     this.composer.addPass(new RenderPass(this.scene, this.camera));
 
     this.volumetricPass = new VolumetricLightPass();
     this.composer.addPass(this.volumetricPass);
 
+    // Subtle pinpoint HDR-only bloom (high threshold so sky, clouds, terrain & water never wash out)
     this.bloomPass = new UnrealBloomPass(
       new THREE.Vector2(width, height),
-      0.26,
-      0.62,
-      1.05
+      0.032,
+      0.18,
+      3.5
     );
     this.composer.addPass(this.bloomPass);
     this.composer.addPass(new OutputPass());
@@ -227,6 +239,11 @@ export class GameEngine {
 
     this.avatar = new PlayerAvatar(this.scene);
     this.createAmbientPollen();
+
+    // Never waste GPU rendering grass, shrubs, or ambient pollen inside lake water reflections
+    const hideInWater: THREE.Object3D[] = [this.grassSystem.group, this.dustPoints];
+    if (this.treeSystem.bushMesh) hideInWater.push(this.treeSystem.bushMesh);
+    this.waterSystem.setHiddenDuringReflection(hideInWater);
 
     let initialQuality: GraphicsQuality = "high";
     try {
@@ -277,10 +294,12 @@ export class GameEngine {
   public setSunConfig(config: SkyConfig): void {
     if (!this.skySystem) return;
     this.skySystem.updateSun(this.scene, config);
+    this.didRenderInitialFrame = false;
   }
 
   public setGraphicsQuality(quality: GraphicsQuality): void {
     this.applyGraphicsQuality(quality, true);
+    this.didRenderInitialFrame = false;
     this.showToast(`Gráficos: ${GRAPHICS_PRESETS[quality].label}`);
     this.pushHudSnapshot();
   }
@@ -296,14 +315,18 @@ export class GameEngine {
     const preset = GRAPHICS_PRESETS[quality];
     this.bloomEnabled = preset.bloomEnabled;
     this.bloomPass.enabled = preset.bloomEnabled;
+    this.bloomPass.strength = quality === "high" ? 0.032 : 0.022;
+    this.bloomPass.threshold = 3.5;
     this.volumetricPass.enabled = preset.volumetricLight !== "off";
-    this.volumetricPass.steps = preset.volumetricLight === "high" ? 28 : 16;
-    this.volumetricPass.intensity = preset.volumetricLight === "high" ? 0.85 : 0.6;
+    this.volumetricPass.steps = preset.volumetricLight === "high" ? 22 : 12;
+    this.volumetricPass.intensity = preset.volumetricLight === "high" ? 0.42 : 0.28;
 
     const w = this.container.clientWidth || window.innerWidth;
     const h = this.container.clientHeight || window.innerHeight;
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, preset.pixelRatioCap));
+    const pr = Math.min(window.devicePixelRatio, preset.pixelRatioCap);
+    this.renderer.setPixelRatio(pr);
     this.renderer.setSize(w, h);
+    this.composer.setPixelRatio(pr);
     this.composer.setSize(w, h);
     this.bloomPass.setSize(w, h);
 
@@ -812,6 +835,7 @@ export class GameEngine {
     this.renderer.setSize(w, h);
     this.composer.setSize(w, h);
     this.bloomPass.setSize(w, h);
+    this.didRenderInitialFrame = false;
   };
 
   private bindEvents(): void {
@@ -830,6 +854,9 @@ export class GameEngine {
     this.rafId = requestAnimationFrame(this.loop);
 
     const dt = Math.min(this.clock.getDelta(), 0.05);
+    if (!this.isPlaying && this.didRenderInitialFrame) {
+      return;
+    }
     this.elapsed += dt;
 
     const inCar = this.vehicle.isOccupied;
@@ -990,7 +1017,8 @@ export class GameEngine {
     this.treeSystem.update(
       this.elapsed,
       this.skySystem.sunDirection,
-      this.skySystem.sunLight.color
+      this.skySystem.sunLight.color,
+      focusPos
     );
     this.grassSystem.update(
       this.elapsed,
@@ -1041,11 +1069,13 @@ export class GameEngine {
     } else {
       this.renderer.render(this.scene, this.camera);
     }
+    this.didRenderInitialFrame = true;
   };
 
   private getCurrentBiomeLabel(pos: THREE.Vector3): string {
     if (this.physics.isSwimming) return "Laguna / Río";
     if (pos.z < -62 && pos.y > 20) return "Altiplano de la Cumbre";
+    if (getJungleFactor(pos.x, pos.z) > 0.35) return "Selva Tropical";
     if (Math.hypot(pos.x - EAST_LAKE_CENTER.x, pos.z - EAST_LAKE_CENTER.z) < 55) {
       return "Lago del Este";
     }

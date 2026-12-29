@@ -9,10 +9,10 @@ export interface GraphicsPresetConfig {
   shadowMapSize: number;
   softShadows: boolean;
   bloomEnabled: boolean;
+  volumetricLight: "off" | "medium" | "high";
   grassDensity: number;
   grassReceiveShadow: boolean;
   waterReflection: "off" | "throttled" | "full";
-  volumetricLight: "off" | "medium" | "high";
   cloudsVisible: boolean;
   dustVisible: boolean;
   cameraFar: number;
@@ -28,47 +28,47 @@ export const GRAPHICS_PRESETS: Record<GraphicsQuality, GraphicsPresetConfig> = {
     shadowMapSize: 1024,
     softShadows: false,
     bloomEnabled: false,
-    grassDensity: 0.14,
+    volumetricLight: "off",
+    grassDensity: 0.22,
     grassReceiveShadow: false,
     waterReflection: "off",
-    volumetricLight: "off",
     cloudsVisible: false,
     dustVisible: false,
-    cameraFar: 1800,
+    cameraFar: 1600,
   },
   medium: {
     id: "medium",
     label: "Medio",
-    shortDesc: "Equilibrado · Sombras 2K, bloom y luz volumétrica",
-    pixelRatioCap: 1.35,
+    shortDesc: "Equilibrado · Sombras suaves, reflejos y rayos solares medios",
+    pixelRatioCap: 1.25,
     shadowsEnabled: true,
-    shadowMapSize: 2048,
-    softShadows: false,
+    shadowMapSize: 1024,
+    softShadows: true,
     bloomEnabled: true,
-    grassDensity: 0.44,
-    grassReceiveShadow: true,
-    waterReflection: "throttled",
     volumetricLight: "medium",
+    grassDensity: 0.5,
+    grassReceiveShadow: false,
+    waterReflection: "throttled",
     cloudsVisible: true,
-    dustVisible: true,
-    cameraFar: 2800,
+    dustVisible: false,
+    cameraFar: 2400,
   },
   high: {
     id: "high",
     label: "Alto",
-    shortDesc: "Calidad cinemática · Sombras 4K, reflejos HD, bloom y god rays",
-    pixelRatioCap: 2.0,
+    shortDesc: "Realista · Sol cinemático, planar reflections HD, god rays y bloom sutil",
+    pixelRatioCap: 1.5,
     shadowsEnabled: true,
-    shadowMapSize: 4096,
+    shadowMapSize: 2048,
     softShadows: true,
     bloomEnabled: true,
+    volumetricLight: "high",
     grassDensity: 1.0,
     grassReceiveShadow: true,
     waterReflection: "full",
-    volumetricLight: "high",
     cloudsVisible: true,
     dustVisible: true,
-    cameraFar: 4500,
+    cameraFar: 3200,
   },
 };
 

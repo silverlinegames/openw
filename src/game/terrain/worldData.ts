@@ -2,12 +2,12 @@ import { clamp, fbm2D, lerp, ridged2D, smoothstep } from "./noise";
 
 export const WORLD_SIZE = 840;
 export const HALF_WORLD = WORLD_SIZE / 2;
-export const TERRAIN_SEGMENTS = 384; // 385x385 heightfield vertices (~2.18m spacing)
+export const TERRAIN_SEGMENTS = 256; // 257x257 heightfield vertices (~3.28m spacing, 2.25x faster)
 export const WATER_LEVEL = 2.0;
 export const UPPER_WATER_LEVEL = 25.4;
 
-// Waterfall coordinates: upper river meets cliff at z = -66
-export const WATERFALL_POS = { x: 0, z: -66, topY: 25.6, bottomY: 2.0, width: 11 };
+// Waterfall coordinates: upper river meets cliff at z = -66 (wide abundant cascade)
+export const WATERFALL_POS = { x: 0, z: -66, topY: 25.6, bottomY: 2.0, width: 17.5 };
 
 // Main Lagoon center & Eastern Tranquil Lake center
 export const LAGOON_CENTER = { x: 0, z: -26 };
@@ -163,7 +163,71 @@ export function getTerrainNormal(x: number, z: number): [number, number, number]
 }
 
 /**
- * Computes PBR splat weights (grass, rock, soil/sand) from height, slope, and water proximity.
+ * Winding packed-earth dirt trails [0..1] connecting spawn clearing, lakeside cabin,
+ * wooden bridge, eastern jungle lake, and the western cliff overlook trail.
+ */
+const DIRT_TRAILS: [number, number][][] = [
+  // Main meadow road: Southwest plain -> Spawn -> Cabin -> Wooden Bridge -> East Lake Shore
+  [
+    [-88, 138],
+    [-46, 108],
+    [-6, 78],
+    [10, 62],
+    [22, 42],
+    [40, 44],
+    [76, 62],
+    [116, 78],
+    [146, 118],
+    [176, 165],
+  ],
+  // Scenic western branch trail climbing past the lagoon to the waterfall overlook
+  [
+    [-6, 78],
+    [-22, 52],
+    [-38, 22],
+    [-62, -10],
+    [-72, -48],
+    [-55, -82],
+    [-26, -94],
+  ],
+];
+
+export function getTrailFactor(x: number, z: number): number {
+  let best = 0;
+  for (const path of DIRT_TRAILS) {
+    for (let i = 0; i < path.length - 1; i++) {
+      const [ax, az] = path[i];
+      const [bx, bz] = path[i + 1];
+      const dx = bx - ax;
+      const dz = bz - az;
+      const lenSq = dx * dx + dz * dz || 1;
+      const t = clamp(((x - ax) * dx + (z - az) * dz) / lenSq, 0, 1);
+      const px = ax + dx * t;
+      const pz = az + dz * t;
+      const d = Math.hypot(x - px, z - pz);
+      // Slight organic width wobble so roads feel natural & lived-in
+      const wobble = Math.sin(x * 0.14 + z * 0.11) * 0.55;
+      const w = 1 - smoothstep(2.4 + wobble, 5.2 + wobble, d);
+      if (w > best) best = w;
+    }
+  }
+  return clamp(best, 0, 1);
+}
+
+/**
+ * Tropical Jungle biome factor [0..1] spanning the lush warm eastern & southeastern valleys
+ * around the Eastern Lake and downstream river.
+ */
+export function getJungleFactor(x: number, z: number): number {
+  const dEast = Math.hypot(x - (EAST_LAKE_CENTER.x + 12), z - (EAST_LAKE_CENTER.z + 28));
+  const dSE = Math.hypot(x - 125, z - 210);
+  const eastMask = 1 - smoothstep(55, 130, dEast);
+  const seMask = 1 - smoothstep(55, 135, dSE);
+  return clamp(Math.max(eastMask, seMask), 0, 1);
+}
+
+/**
+ * Computes PBR splat weights (grass, rock, soil/sand) from height, slope, water proximity & dirt trails.
  */
 export function getBiomeWeights(
   x: number,
@@ -184,9 +248,11 @@ export function getBiomeWeights(
     smoothstep(0.05, 0.35, forestNoise) *
     smoothstep(WATER_LEVEL + 1.8, WATER_LEVEL + 4.5, h) *
     (1 - smoothstep(0.85, 0.72, ny));
+  const trail = getTrailFactor(x, z);
 
-  let soil = clamp(Math.max(shoreSoil, isForestZone * 0.68), 0, 1);
-  let grass = clamp(1 - rock - soil * 0.75, 0, 1);
+  let soil = clamp(Math.max(shoreSoil, isForestZone * 0.68, trail * 0.96), 0, 1);
+  let grass = clamp((1 - rock - soil * 0.75) * (1 - trail * 0.85), 0, 1);
+  if (trail > 0.4) rock *= 1 - trail * 0.55;
 
   const sum = grass + rock + soil || 1;
   grass /= sum;
@@ -203,15 +269,17 @@ export function getForestDensity(x: number, z: number): number {
   const h = getTerrainHeight(x, z);
   const [, ny] = getTerrainNormal(x, z);
 
-  if (h < WATER_LEVEL + 1.6 || ny < 0.84) return 0;
+  if (h < WATER_LEVEL + 1.5 || ny < 0.83) return 0;
+  if (getTrailFactor(x, z) > 0.35) return 0; // Keep dirt roads cleanly open for walking & driving 4x4!
   if (Math.hypot(x, z - 62) < 28) return 0; // Spawn build meadow clearing
   if (Math.hypot(x + 95, z - 145) < 34) return 0; // Southwest open build plain
   if (Math.hypot(x - BRIDGE_POS.x, z - BRIDGE_POS.z) < 16) return 0;
   if (Math.hypot(x - WATERFALL_POS.x, z - WATERFALL_POS.z) < 24) return 0;
   if (Math.abs(x) > HALF_WORLD - 28 || Math.abs(z) > HALF_WORLD - 28) return 0;
 
+  const jungle = getJungleFactor(x, z);
   const plainClearing = 1 - smoothstep(28, 92, Math.hypot(x + 12, z - 74));
   const groveNoise = fbm2D(x * 0.013 + 19.3, z * 0.013 - 11.2, 3);
-  const density = smoothstep(-0.04, 0.36, groveNoise) * (1 - plainClearing * 0.85);
-  return clamp(density, 0, 1);
+  const baseDensity = smoothstep(-0.04, 0.36, groveNoise) * (1 - plainClearing * 0.85);
+  return clamp(Math.max(baseDensity, jungle * 0.86), 0, 1);
 }

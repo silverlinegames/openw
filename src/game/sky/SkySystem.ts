@@ -8,7 +8,7 @@ export interface SkyConfig {
   azimuthDeg: number; // -180 to 180
 }
 
-const SHADOW_FRUSTUM = 72;
+const SHADOW_FRUSTUM = 58;
 
 export class SkySystem {
   public sky: Sky;
@@ -34,7 +34,7 @@ export class SkySystem {
 
   private lastEnvUpdateElevation = -999;
   private lastEnvUpdateAzimuth = -999;
-  private shadowMapRes = 4096;
+  private shadowMapRes = 2048;
 
   constructor(scene: THREE.Scene, renderer: THREE.WebGLRenderer) {
     this.pmremGenerator = new THREE.PMREMGenerator(renderer);
@@ -57,33 +57,33 @@ export class SkySystem {
     this.envSky.scale.setScalar(1000);
     this.envScene.add(this.envSky);
 
-    // Primary Sun DirectionalLight with ultra-sharp 4096x4096 texel-snapped shadows
-    this.sunLight = new THREE.DirectionalLight(0xfff6e8, 3.6);
+    // Primary Sun DirectionalLight with texel-snapped soft shadows & realistic irradiance
+    this.sunLight = new THREE.DirectionalLight(0xfff5e6, 3.35);
     this.sunLight.castShadow = true;
-    this.sunLight.shadow.mapSize.set(4096, 4096);
+    this.sunLight.shadow.mapSize.set(2048, 2048);
     this.sunLight.shadow.camera.left = -SHADOW_FRUSTUM;
     this.sunLight.shadow.camera.right = SHADOW_FRUSTUM;
     this.sunLight.shadow.camera.top = SHADOW_FRUSTUM;
     this.sunLight.shadow.camera.bottom = -SHADOW_FRUSTUM;
     this.sunLight.shadow.camera.near = 4;
-    this.sunLight.shadow.camera.far = 420;
+    this.sunLight.shadow.camera.far = 380;
     this.sunLight.shadow.bias = -0.00018;
     this.sunLight.shadow.normalBias = 0.018;
     this.sunLight.shadow.radius = 2.0;
     scene.add(this.sunLight);
     scene.add(this.sunLight.target);
 
-    // Subtle opposite-azimuth sky/terrain bounce fill (shadow-free) for realistic 3D form in shadows
-    this.bounceLight = new THREE.DirectionalLight(0x6fa0dc, 0.36);
+    // Subtle opposite-azimuth sky/terrain bounce light (shadow-free) for realistic depth in shaded areas
+    this.bounceLight = new THREE.DirectionalLight(0x6fa0dc, 0.30);
     this.bounceLight.castShadow = false;
     scene.add(this.bounceLight);
     scene.add(this.bounceLight.target);
 
     // Cool sky-fill hemisphere light for natural shadow contrast
-    this.hemiLight = new THREE.HemisphereLight(0x6398dc, 0x1b2215, 0.28);
+    this.hemiLight = new THREE.HemisphereLight(0x5e94d8, 0x182114, 0.25);
     scene.add(this.hemiLight);
 
-    this.ambientLight = new THREE.AmbientLight(0xbcd3f5, 0.025);
+    this.ambientLight = new THREE.AmbientLight(0xbcd3f5, 0.02);
     scene.add(this.ambientLight);
 
     // Atmospheric distance fog
@@ -204,13 +204,13 @@ export class SkySystem {
         varying vec2 vUv;
         void main() {
           float d = length(vUv - 0.5) * 2.0;
-          // Crisp compact solar photosphere + subtle limb darkening & HDR bloom core
-          float disc = 1.0 - smoothstep(0.022, 0.036, d);
-          float limb = mix(1.0, 0.84, smoothstep(0.0, 0.026, d));
-          float innerGlow = exp(-d * 16.0) * 0.22;
-          float outerHalo = exp(-d * 6.0) * 0.032;
-          float alpha = clamp(disc * 0.94 + innerGlow + outerHalo, 0.0, 0.95) * (1.0 - smoothstep(0.55, 1.0, d));
-          vec3 col = mix(uSunColor, vec3(1.0, 0.99, 0.95), disc * 0.82) * (disc * limb * 1.85 + innerGlow + outerHalo);
+          // Crisp compact solar photosphere + subtle limb darkening & gentle non-blinding aureole
+          float disc = 1.0 - smoothstep(0.020, 0.033, d);
+          float limb = mix(1.0, 0.84, smoothstep(0.0, 0.025, d));
+          float innerGlow = exp(-d * 18.0) * 0.12;
+          float outerHalo = exp(-d * 7.0) * 0.015;
+          float alpha = clamp(disc * 0.90 + innerGlow + outerHalo, 0.0, 0.92) * (1.0 - smoothstep(0.55, 1.0, d));
+          vec3 col = mix(uSunColor, vec3(1.0, 0.985, 0.94), disc * 0.82) * (disc * limb * 1.15 + innerGlow + outerHalo);
           gl_FragColor = vec4(col, alpha);
         }
       `,
@@ -233,7 +233,7 @@ export class SkySystem {
     const u = this.sky.material.uniforms;
     u["sunPosition"].value.copy(this.sunDirection);
 
-    // Physically-based solar air mass (Kasten-Young approximation) for realistic extinction & Kelvin shift
+    // Physically-based solar air mass (Kasten-Young approximation) for atmospheric extinction & Kelvin shift
     const elevRad = THREE.MathUtils.degToRad(elev);
     const airMass =
       1 / (Math.sin(elevRad) + 0.50572 * Math.pow(elev + 6.07995, -1.6364));
@@ -241,42 +241,35 @@ export class SkySystem {
     const goldenFactor = 1 - clamp((elev - 4) / 28, 0, 1);
 
     u["turbidity"].value = lerp(1.75, 5.4, goldenFactor);
-    u["rayleigh"].value = lerp(1.35, 2.45, goldenFactor);
-    u["mieCoefficient"].value = lerp(0.0009, 0.0024, goldenFactor);
-    u["mieDirectionalG"].value = lerp(0.76, 0.85, goldenFactor);
+    u["rayleigh"].value = lerp(1.35, 2.4, goldenFactor);
+    u["mieCoefficient"].value = lerp(0.0010, 0.0024, goldenFactor);
+    u["mieDirectionalG"].value = lerp(0.76, 0.84, goldenFactor);
 
-    // Solar color temperature: ~5700K crisp daylight -> ~3800K golden hour -> ~2600K deep sunset
-    const noonColor = new THREE.Color(0xfff6e8);
-    const goldenColor = new THREE.Color(0xffad5c);
-    const deepSunsetColor = new THREE.Color(0xff7e3d);
+    // Physical direct sun key light (warm golden at horizon -> neutral daylight overhead)
+    const noonColor = new THREE.Color(0xfff5e6);
+    const afternoonColor = new THREE.Color(0xffe5bd);
+    const horizonColor = new THREE.Color(0xff9a44);
     const sunColor = noonColor
       .clone()
-      .lerp(goldenColor, clamp(opticalFactor * 1.15, 0, 1))
-      .lerp(deepSunsetColor, clamp((opticalFactor - 0.55) * 1.8, 0, 1));
-
+      .lerp(afternoonColor, clamp(opticalFactor * 1.35, 0, 1))
+      .lerp(horizonColor, Math.pow(goldenFactor, 1.15) * 0.88);
     this.sunLight.color.copy(sunColor);
-    this.sunLight.intensity = lerp(3.75, 2.05, opticalFactor);
+    this.sunLight.intensity = lerp(3.45, 2.15, opticalFactor * 0.85);
 
-    // Cool sky-fill & subtle opposite-azimuth bounce light
-    const skyFill = new THREE.Color(0x6398dc).lerp(
-      new THREE.Color(0x9a7582),
-      goldenFactor * 0.65
-    );
-    const groundBounce = new THREE.Color(0x1b2315).lerp(
-      new THREE.Color(0x281b14),
-      goldenFactor * 0.55
-    );
+    // Cool sky-fill & subtle warm-earth bounce so shadows read with rich 3D depth
+    const skyFill = new THREE.Color(0x5e94d8).lerp(new THREE.Color(0xc48263), goldenFactor * 0.6);
+    const groundBounce = new THREE.Color(0x182114).lerp(new THREE.Color(0x281b14), goldenFactor * 0.55);
     this.hemiLight.color.copy(skyFill);
     this.hemiLight.groundColor.copy(groundBounce);
-    this.hemiLight.intensity = lerp(0.28, 0.20, goldenFactor);
-    this.ambientLight.intensity = 0.025;
+    this.hemiLight.intensity = lerp(0.26, 0.18, goldenFactor);
+    this.ambientLight.intensity = 0.02;
 
     this.bounceLight.color.copy(skyFill).lerp(new THREE.Color(0xa8c6e8), 0.25);
-    this.bounceLight.intensity = lerp(0.36, 0.24, goldenFactor);
+    this.bounceLight.intensity = lerp(0.32, 0.20, goldenFactor);
 
     const fogColor = new THREE.Color(0x96bede).lerp(new THREE.Color(0xc9936e), goldenFactor * 0.72);
     this.fog.color.copy(fogColor);
-    this.fog.density = lerp(0.00055, 0.0009, goldenFactor);
+    this.fog.density = lerp(0.00052, 0.00086, goldenFactor);
 
     this.cloudUniforms.uSunDir.value.copy(this.sunDirection);
     this.cloudUniforms.uSunColor.value.copy(sunColor);
@@ -326,9 +319,9 @@ export class SkySystem {
     this.sunLight.target.updateMatrixWorld();
     this.sunLight.position
       .copy(this.sunLight.target.position)
-      .addScaledVector(this.sunDirection, 230);
+      .addScaledVector(this.sunDirection, 215);
 
-    // Position opposite-azimuth sky bounce light
+    // Opposite-azimuth sky/terrain bounce light for sculpted shadows
     this.bounceLight.target.position.copy(focusPos);
     this.bounceLight.target.updateMatrixWorld();
     this.bounceLight.position.set(

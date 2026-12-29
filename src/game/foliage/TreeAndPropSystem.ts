@@ -4,6 +4,7 @@ import { mulberry32 } from "../terrain/noise";
 import {
   BRIDGE_POS,
   getForestDensity,
+  getJungleFactor,
   getTerrainHeight,
   getTerrainNormal,
   HALF_WORLD,
@@ -46,10 +47,11 @@ export class TreeAndPropSystem {
   public group = new THREE.Group();
   public staticColliders: StaticColliderSpec[] = [];
 
-  private oakTrunkMesh: THREE.InstancedMesh | null = null;
-  private oakFoliageMesh: THREE.InstancedMesh | null = null;
-  private pineTrunkMesh: THREE.InstancedMesh | null = null;
-  private pineFoliageMesh: THREE.InstancedMesh | null = null;
+  public oakTrunkMesh: THREE.InstancedMesh | null = null;
+  public oakFoliageMesh: THREE.InstancedMesh | null = null;
+  public pineTrunkMesh: THREE.InstancedMesh | null = null;
+  public pineFoliageMesh: THREE.InstancedMesh | null = null;
+  public bushMesh: THREE.InstancedMesh | null = null;
   private oakHp: number[] = [];
   private pineHp: number[] = [];
 
@@ -57,15 +59,16 @@ export class TreeAndPropSystem {
     uTime: { value: 0 },
     uSunDir: { value: new THREE.Vector3(0, 1, 0) },
     uSunColor: { value: new THREE.Color(0xfff4e0) },
+    uFocusPos: { value: new THREE.Vector3() },
   };
 
   constructor(scene: THREE.Scene, textures: GameTextures) {
     scene.add(this.group);
 
-    const leafMat = this.createFoliageMaterial(textures.leafCluster, 0.42);
-    const pineMat = this.createFoliageMaterial(textures.pineBranch, 0.36);
-    const leafDepthMat = this.createFoliageDepthMaterial(textures.leafCluster, 0.42);
-    const pineDepthMat = this.createFoliageDepthMaterial(textures.pineBranch, 0.36);
+    const leafMat = this.createFoliageMaterial(textures.leafCluster, 0.34);
+    const pineMat = this.createFoliageMaterial(textures.pineBranch, 0.28);
+    const leafDepthMat = this.createFoliageDepthMaterial(textures.leafCluster, 0.38);
+    const pineDepthMat = this.createFoliageDepthMaterial(textures.pineBranch, 0.32);
 
     const barkMat = new THREE.MeshStandardMaterial({
       map: textures.treeBark,
@@ -132,8 +135,8 @@ export class TreeAndPropSystem {
             vec4 leafWp = modelMatrix * vec4(transformed, 1.0);
           #endif
           // Gentle multi-frequency leaf flutter & canopy sway
-          float sway = sin(uTime * 1.45 + leafWp.x * 0.25 + leafWp.z * 0.22) * 0.14;
-          float flutter = cos(uTime * 3.6 + leafWp.x * 1.9 + leafWp.y * 2.1) * 0.045;
+          float sway = sin(uTime * 1.35 + leafWp.x * 0.22 + leafWp.z * 0.19) * 0.11;
+          float flutter = cos(uTime * 3.1 + leafWp.x * 1.6 + leafWp.y * 1.8) * 0.032;
           float heightFactor = smoothstep(1.5, 8.0, leafWp.y);
           transformed.x += (sway + flutter) * heightFactor;
           transformed.z += (sway * 0.65 - flutter) * heightFactor;
@@ -152,13 +155,21 @@ export class TreeAndPropSystem {
           `
         )
         .replace(
+          "#include <normal_fragment_begin>",
+          /* glsl */ `
+          #include <normal_fragment_begin>
+          // Softly bias foliage normals upward so crossed cards blend seamlessly like a solid plush crown
+          normal = normalize(mix(normal, normalize((viewMatrix * vec4(0.0, 1.0, 0.0, 0.0)).xyz), 0.58));
+          `
+        )
+        .replace(
           "#include <lights_fragment_end>",
           /* glsl */ `
           #include <lights_fragment_end>
-          // Realistic leaf subsurface translucency when backlit by the sun
+          // Soft natural leaf subsurface translucency when backlit by the sun
           vec3 viewDirW = normalize(cameraPosition - vLeafWorldPos);
           float backLit = pow(max(dot(-viewDirW, normalize(uSunDir)), 0.0), 2.5);
-          reflectedLight.directDiffuse += diffuseColor.rgb * uSunColor * (0.42 * backLit);
+          reflectedLight.directDiffuse += diffuseColor.rgb * uSunColor * (0.34 * backLit);
           `
         );
     };
@@ -177,12 +188,14 @@ export class TreeAndPropSystem {
 
     depthMat.onBeforeCompile = (shader) => {
       shader.uniforms.uTime = this.leafUniforms.uTime;
+      shader.uniforms.uFocusPos = this.leafUniforms.uFocusPos;
       shader.vertexShader = shader.vertexShader
         .replace(
           "#include <common>",
           /* glsl */ `
           #include <common>
           uniform float uTime;
+          uniform vec3 uFocusPos;
           `
         )
         .replace(
@@ -190,15 +203,23 @@ export class TreeAndPropSystem {
           /* glsl */ `
           #include <begin_vertex>
           #ifdef USE_INSTANCING
-            vec4 leafWp = modelMatrix * instanceMatrix * vec4(transformed, 1.0);
+            vec4 instCenter = modelMatrix * instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0);
+            if (length(instCenter.xz - uFocusPos.xz) > 68.0) {
+              transformed = vec3(0.0);
+            } else {
+              vec4 leafWp = modelMatrix * instanceMatrix * vec4(transformed, 1.0);
+              float sway = sin(uTime * 1.45 + leafWp.x * 0.25 + leafWp.z * 0.22) * 0.14;
+              float heightFactor = smoothstep(1.5, 8.0, leafWp.y);
+              transformed.x += sway * heightFactor;
+              transformed.z += sway * 0.65 * heightFactor;
+            }
           #else
             vec4 leafWp = modelMatrix * vec4(transformed, 1.0);
+            float sway = sin(uTime * 1.45 + leafWp.x * 0.25 + leafWp.z * 0.22) * 0.14;
+            float heightFactor = smoothstep(1.5, 8.0, leafWp.y);
+            transformed.x += sway * heightFactor;
+            transformed.z += sway * 0.65 * heightFactor;
           #endif
-          float sway = sin(uTime * 1.45 + leafWp.x * 0.25 + leafWp.z * 0.22) * 0.14;
-          float flutter = cos(uTime * 3.6 + leafWp.x * 1.9 + leafWp.y * 2.1) * 0.045;
-          float heightFactor = smoothstep(1.5, 8.0, leafWp.y);
-          transformed.x += (sway + flutter) * heightFactor;
-          transformed.z += (sway * 0.65 - flutter) * heightFactor;
           `
         );
     };
@@ -286,62 +307,62 @@ export class TreeAndPropSystem {
         subLimb.translate(midX, midY, midZ);
         barkParts.push(subLimb);
 
-        for (let s = 0; s < 4; s++) {
-          const cardSize = 2.4 + rng() * 1.05;
+        for (let s = 0; s < 2; s++) {
+          const cardSize = 2.95 + rng() * 1.05;
           const card = new THREE.PlaneGeometry(cardSize, cardSize);
           card.rotateX((rng() - 0.5) * 1.1);
           card.rotateY(rng() * Math.PI * 2);
           card.rotateZ((rng() - 0.5) * 0.6);
           card.translate(
-            midX + subDir.x * subLen + (rng() - 0.5) * 1.3,
-            midY + subDir.y * subLen + (rng() - 0.25) * 1.1,
-            midZ + subDir.z * subLen + (rng() - 0.5) * 1.3
+            midX + subDir.x * subLen + (rng() - 0.5) * 1.15,
+            midY + subDir.y * subLen + (rng() - 0.25) * 0.95,
+            midZ + subDir.z * subLen + (rng() - 0.5) * 1.15
           );
           leafParts.push(card);
         }
       }
 
       // Inner bridging foliage cards along the mid-limb to prevent hollow gaps
-      for (let m = 0; m < 4; m++) {
-        const cardSize = 2.45 + rng() * 0.95;
+      for (let m = 0; m < 2; m++) {
+        const cardSize = 2.9 + rng() * 0.95;
         const card = new THREE.PlaneGeometry(cardSize, cardSize);
-        card.rotateX((rng() - 0.5) * 1.2);
+        card.rotateX((rng() - 0.5) * 1.15);
         card.rotateY(rng() * Math.PI * 2);
         card.translate(
-          midX + (rng() - 0.5) * 1.4,
-          midY + (rng() - 0.2) * 1.1,
-          midZ + (rng() - 0.5) * 1.4
+          midX + (rng() - 0.5) * 1.25,
+          midY + (rng() - 0.2) * 0.95,
+          midZ + (rng() - 0.5) * 1.25
         );
         leafParts.push(card);
       }
 
-      // 13 full overlapping foliage cards clustered around exact limb tip
-      for (let c = 0; c < 13; c++) {
-        const cardSize = 2.55 + rng() * 1.25;
+      // 8 larger overlapping foliage cards clustered around exact limb tip (full silhouette, low overdraw)
+      for (let c = 0; c < 8; c++) {
+        const cardSize = 2.95 + rng() * 1.2;
         const card = new THREE.PlaneGeometry(cardSize, cardSize);
-        card.rotateX((rng() - 0.5) * 1.25);
+        card.rotateX((rng() - 0.5) * 1.2);
         card.rotateY(rng() * Math.PI * 2);
-        card.rotateZ((rng() - 0.5) * 0.75);
+        card.rotateZ((rng() - 0.5) * 0.7);
         card.translate(
-          tipX + (rng() - 0.5) * 2.05,
-          tipY + (rng() - 0.28) * 1.55,
-          tipZ + (rng() - 0.5) * 2.05
+          tipX + (rng() - 0.5) * 1.9,
+          tipY + (rng() - 0.28) * 1.4,
+          tipZ + (rng() - 0.5) * 1.9
         );
         leafParts.push(card);
       }
     }
 
-    // Lush multi-layer crown apex dome
-    for (let c = 0; c < 24; c++) {
-      const cardSize = 2.7 + rng() * 1.35;
+    // Lush crown apex dome (14 wide overlapping cards)
+    for (let c = 0; c < 14; c++) {
+      const cardSize = 3.1 + rng() * 1.25;
       const card = new THREE.PlaneGeometry(cardSize, cardSize);
-      card.rotateX((rng() - 0.5) * 1.15);
+      card.rotateX((rng() - 0.5) * 1.1);
       card.rotateY(rng() * Math.PI * 2);
       card.rotateZ((rng() - 0.5) * 0.65);
       card.translate(
-        (rng() - 0.5) * 2.8,
-        trunkH + 0.55 + rng() * 2.25,
-        (rng() - 0.5) * 2.8
+        (rng() - 0.5) * 2.55,
+        trunkH + 0.6 + rng() * 2.1,
+        (rng() - 0.5) * 2.55
       );
       leafParts.push(card);
     }
@@ -368,17 +389,17 @@ export class TreeAndPropSystem {
     trunk.translate(0, height * 0.5, 0);
     barkParts.push(trunk);
 
-    const tiers = 9;
+    const tiers = 8;
     for (let t = 0; t < tiers; t++) {
       const frac = t / (tiers - 1); // 0 bottom, 1 top
-      const y = 2.1 + frac * (height - 2.25);
-      const radius = (1 - frac * 0.78) * 3.35;
-      const cardsInTier = t < 5 ? 8 : 6;
+      const y = 2.15 + frac * (height - 2.3);
+      const radius = (1 - frac * 0.76) * 3.4;
+      const cardsInTier = t < 4 ? 6 : 4;
 
       for (let k = 0; k < cardsInTier; k++) {
         const ang = (k / cardsInTier) * Math.PI * 2 + t * 0.52 + rng() * 0.25;
-        const cardW = radius * 1.32;
-        const cardH = radius * 1.18;
+        const cardW = radius * 1.48;
+        const cardH = radius * 1.24;
 
         // Primary outward sloping bough card
         const card = new THREE.PlaneGeometry(cardW, cardH);
@@ -388,13 +409,13 @@ export class TreeAndPropSystem {
         card.translate(0, y, 0);
         needleParts.push(card);
 
-        // Alternate angled cross-bough card for 3D volumetric fullness
-        if (k % 2 === 0) {
-          const vCard = new THREE.PlaneGeometry(cardW * 0.88, cardH * 0.78);
+        // Occasional lower cross-bough card for 3D fullness without excess overdraw
+        if (t < 4 && k % 3 === 0) {
+          const vCard = new THREE.PlaneGeometry(cardW * 0.85, cardH * 0.75);
           vCard.translate(0, cardH * 0.36, 0);
-          vCard.rotateZ((rng() - 0.5) * 0.45);
+          vCard.rotateZ((rng() - 0.5) * 0.4);
           vCard.rotateX(Math.PI * 0.27 + rng() * 0.12);
-          vCard.rotateY(ang + 0.28);
+          vCard.rotateY(ang + 0.32);
           vCard.translate(0, y + 0.15, 0);
           needleParts.push(vCard);
         }
@@ -402,10 +423,10 @@ export class TreeAndPropSystem {
     }
 
     // Crisp crown spire needle cluster
-    for (let a = 0; a < 5; a++) {
-      const spire = new THREE.PlaneGeometry(1.15, 1.8);
-      spire.rotateX((rng() - 0.5) * 0.35);
-      spire.rotateY((a / 5) * Math.PI * 2);
+    for (let a = 0; a < 3; a++) {
+      const spire = new THREE.PlaneGeometry(1.25, 1.85);
+      spire.rotateX((rng() - 0.5) * 0.32);
+      spire.rotateY((a / 3) * Math.PI * 2);
       spire.translate(0, height + 0.2, 0);
       needleParts.push(spire);
     }
@@ -413,6 +434,124 @@ export class TreeAndPropSystem {
     return {
       trunk: mergeGeometries(barkParts, false),
       foliage: mergeGeometries(needleParts, false),
+    };
+  }
+
+  /**
+   * Builds a tall graceful curved Jungle Palm prototype with arched radiating fronds.
+   */
+  private buildPalmPrototype(seed: number): {
+    trunk: THREE.BufferGeometry;
+    foliage: THREE.BufferGeometry;
+  } {
+    const rng = mulberry32(seed);
+    const barkParts: THREE.BufferGeometry[] = [];
+    const frondParts: THREE.BufferGeometry[] = [];
+
+    const height = 10.6;
+    const curve = 1.65;
+    const segs = 6;
+    for (let i = 0; i < segs; i++) {
+      const t0 = i / segs;
+      const t1 = (i + 1) / segs;
+      const y0 = t0 * height;
+      const y1 = t1 * height;
+      const x0 = Math.pow(t0, 1.55) * curve;
+      const x1 = Math.pow(t1, 1.55) * curve;
+      const rTop = 0.22 - t1 * 0.08;
+      const rBot = 0.24 - t0 * 0.08;
+      const segLen = Math.hypot(x1 - x0, y1 - y0) + 0.14;
+      const seg = new THREE.CylinderGeometry(rTop, rBot, segLen, 7, 1);
+      seg.rotateZ(-Math.atan2(x1 - x0, y1 - y0));
+      seg.translate((x0 + x1) * 0.5, (y0 + y1) * 0.5, 0);
+      barkParts.push(seg);
+    }
+
+    const crownX = curve;
+    const crownY = height - 0.15;
+    const frondCount = 9;
+    for (let k = 0; k < frondCount; k++) {
+      const ang = (k / frondCount) * Math.PI * 2 + rng() * 0.25;
+      const fLen = 3.8 + rng() * 0.85;
+      const fW = 1.45 + rng() * 0.35;
+      const frond = new THREE.PlaneGeometry(fW, fLen, 1, 4);
+      const fp = frond.attributes.position as THREE.BufferAttribute;
+      for (let i = 0; i < fp.count; i++) {
+        const ly = fp.getY(i) + fLen * 0.5;
+        const frac = ly / fLen;
+        // Graceful palm arch up then drooping gracefully down
+        const archY = Math.sin(frac * Math.PI * 0.82) * 1.15 - frac * frac * 1.35;
+        fp.setXYZ(i, fp.getX(i) * (1 - frac * 0.35), archY, ly);
+      }
+      frond.computeVertexNormals();
+      frond.rotateY(ang);
+      frond.translate(crownX, crownY, 0);
+      frondParts.push(frond);
+    }
+
+    return {
+      trunk: mergeGeometries(barkParts, false),
+      foliage: mergeGeometries(frondParts, false),
+    };
+  }
+
+  /**
+   * Builds a giant flat-topped Tropical Jungle Canopy Tree prototype.
+   */
+  private buildCanopyPrototype(seed: number): {
+    trunk: THREE.BufferGeometry;
+    foliage: THREE.BufferGeometry;
+  } {
+    const rng = mulberry32(seed);
+    const barkParts: THREE.BufferGeometry[] = [];
+    const leafParts: THREE.BufferGeometry[] = [];
+
+    const height = 11.4;
+    const trunk = new THREE.CylinderGeometry(0.28, 0.72, height, 8, 3);
+    trunk.translate(0, height * 0.5, 0);
+    barkParts.push(trunk);
+
+    const limbs = 5;
+    for (let i = 0; i < limbs; i++) {
+      const ang = (i / limbs) * Math.PI * 2 + rng() * 0.3;
+      const len = 4.2 + rng() * 1.0;
+      const limb = new THREE.CylinderGeometry(0.11, 0.25, len, 6, 1);
+      limb.translate(0, len * 0.5, 0);
+      limb.rotateZ(0.88);
+      limb.rotateY(ang);
+      limb.translate(0, height * 0.72, 0);
+      barkParts.push(limb);
+
+      const tx = Math.cos(-ang) * len * 0.76;
+      const tz = Math.sin(-ang) * len * 0.76;
+      const ty = height * 0.72 + len * 0.58;
+      for (let c = 0; c < 6; c++) {
+        const s = 3.4 + rng() * 1.3;
+        const card = new THREE.PlaneGeometry(s, s);
+        card.rotateX(Math.PI * 0.42 + (rng() - 0.5) * 0.38);
+        card.rotateY(rng() * Math.PI * 2);
+        card.translate(
+          tx + (rng() - 0.5) * 2.2,
+          ty + (rng() - 0.3) * 0.9,
+          tz + (rng() - 0.5) * 2.2
+        );
+        leafParts.push(card);
+      }
+    }
+
+    // Wide umbrella top cap
+    for (let c = 0; c < 10; c++) {
+      const s = 3.9 + rng() * 1.4;
+      const card = new THREE.PlaneGeometry(s, s);
+      card.rotateX(Math.PI * 0.45 + (rng() - 0.5) * 0.25);
+      card.rotateY(rng() * Math.PI * 2);
+      card.translate((rng() - 0.5) * 4.2, height + 1.05 + rng() * 0.85, (rng() - 0.5) * 4.2);
+      leafParts.push(card);
+    }
+
+    return {
+      trunk: mergeGeometries(barkParts, false),
+      foliage: mergeGeometries(leafParts, false),
     };
   }
 
@@ -426,9 +565,13 @@ export class TreeAndPropSystem {
     const rng = mulberry32(7331);
     const oakProto = this.buildOakPrototypes(501);
     const pineProto = this.buildPinePrototype(602);
+    const palmProto = this.buildPalmPrototype(703);
+    const canopyProto = this.buildCanopyPrototype(804);
 
     const oakTransforms: THREE.Matrix4[] = [];
     const pineTransforms: THREE.Matrix4[] = [];
+    const palmTransforms: THREE.Matrix4[] = [];
+    const canopyTransforms: THREE.Matrix4[] = [];
     const bushTransforms: THREE.Matrix4[] = [];
 
     const dummy = new THREE.Object3D();
@@ -444,8 +587,25 @@ export class TreeAndPropSystem {
         if (rng() > density * 0.78) continue;
 
         const y = getTerrainHeight(x, z);
-        const isPine = y > 13.5 ? rng() < 0.78 : rng() < 0.35;
-        const scale = isPine ? 0.85 + rng() * 0.55 : 0.82 + rng() * 0.48;
+        const jungle = getJungleFactor(x, z);
+        const nearLagoonShore = y < WATER_LEVEL + 3.2 && x > 18 && z > -15 && z < 72;
+
+        let species: "oak" | "pine" | "palm" | "canopy";
+        if (jungle > 0.35 || (nearLagoonShore && rng() < 0.35)) {
+          species = rng() < 0.52 ? "palm" : "canopy";
+        } else if (y > 13.5 ? rng() < 0.78 : rng() < 0.35) {
+          species = "pine";
+        } else {
+          species = "oak";
+        }
+        const scale =
+          species === "canopy"
+            ? 0.92 + rng() * 0.45
+            : species === "palm"
+            ? 0.88 + rng() * 0.48
+            : species === "pine"
+            ? 0.85 + rng() * 0.55
+            : 0.82 + rng() * 0.48;
 
         dummy.position.set(x, y - 0.25, z);
         dummy.rotation.set(
@@ -456,35 +616,39 @@ export class TreeAndPropSystem {
         dummy.scale.setScalar(scale);
         dummy.updateMatrix();
 
-        let treeRef: { kind: "oak" | "pine"; index: number };
-        if (isPine) {
+        let treeRef: { kind: "oak" | "pine"; index: number } | undefined;
+        if (species === "pine") {
           treeRef = { kind: "pine", index: pineTransforms.length };
           pineTransforms.push(dummy.matrix.clone());
           this.pineHp.push(2);
-        } else {
+        } else if (species === "oak") {
           treeRef = { kind: "oak", index: oakTransforms.length };
           oakTransforms.push(dummy.matrix.clone());
           this.oakHp.push(2);
+        } else if (species === "palm") {
+          palmTransforms.push(dummy.matrix.clone());
+        } else {
+          canopyTransforms.push(dummy.matrix.clone());
         }
 
         // Physics trunk collider linked to tree instance for interactive chopping
         this.staticColliders.push({
           type: "cylinder",
           halfHeight: 3.5 * scale,
-          radius: (isPine ? 0.42 : 0.5) * scale,
+          radius: (species === "pine" ? 0.42 : species === "palm" ? 0.32 : species === "canopy" ? 0.65 : 0.5) * scale,
           position: new THREE.Vector3(x, y + 3.5 * scale - 0.15, z),
           treeRef,
         });
 
-        // Undergrowth shrubs near some trees
-        if (rng() < 0.55) {
+        // Undergrowth shrubs near some trees (fewer, larger, no shadow casting)
+        if (rng() < 0.34) {
           const bx = x + (rng() - 0.5) * 4.5;
           const bz = z + (rng() - 0.5) * 4.5;
           const by = getTerrainHeight(bx, bz);
           if (by > WATER_LEVEL + 0.6) {
             dummy.position.set(bx, by + 0.45, bz);
             dummy.rotation.set(0, rng() * Math.PI * 2, 0);
-            dummy.scale.setScalar(0.7 + rng() * 0.6);
+            dummy.scale.setScalar(0.8 + rng() * 0.65);
             dummy.updateMatrix();
             bushTransforms.push(dummy.matrix.clone());
           }
@@ -497,13 +661,14 @@ export class TreeAndPropSystem {
       mat: THREE.Material,
       matrices: THREE.Matrix4[],
       depthMat?: THREE.Material,
-      tintFoliage = false
+      tintFoliage = false,
+      castShadow = true
     ): THREE.InstancedMesh | null => {
       if (matrices.length === 0) return null;
       const mesh = new THREE.InstancedMesh(geo, mat, matrices.length);
-      mesh.castShadow = true;
+      mesh.castShadow = castShadow;
       mesh.receiveShadow = true;
-      if (depthMat) mesh.customDepthMaterial = depthMat;
+      if (depthMat && castShadow) mesh.customDepthMaterial = depthMat;
       const tint = new THREE.Color();
       matrices.forEach((m, i) => {
         mesh.setMatrixAt(i, m);
@@ -528,14 +693,17 @@ export class TreeAndPropSystem {
     this.oakFoliageMesh = addInstanced(oakProto.foliage, leafMat, oakTransforms, leafDepthMat, true);
     this.pineTrunkMesh = addInstanced(pineProto.trunk, barkMat, pineTransforms);
     this.pineFoliageMesh = addInstanced(pineProto.foliage, pineMat, pineTransforms, pineDepthMat, true);
+    addInstanced(palmProto.trunk, barkMat, palmTransforms);
+    addInstanced(palmProto.foliage, pineMat, palmTransforms, pineDepthMat, true);
+    addInstanced(canopyProto.trunk, barkMat, canopyTransforms);
+    addInstanced(canopyProto.foliage, leafMat, canopyTransforms, leafDepthMat, true);
 
-    // Shrubs using dense 4-card crossed leaf clusters
-    const bushGeoA = new THREE.PlaneGeometry(1.9, 1.6);
+    // Shrubs using optimized 3-card crossed leaf clusters (no shadow pass, hidden in water reflection)
+    const bushGeoA = new THREE.PlaneGeometry(2.15, 1.75);
     const bushGeoB = bushGeoA.clone().rotateY(Math.PI / 2);
-    const bushGeoC = bushGeoA.clone().rotateY(Math.PI / 4).rotateX(0.28);
-    const bushGeoD = bushGeoA.clone().rotateY(-Math.PI / 4).rotateX(-0.22);
-    const bushGeo = mergeGeometries([bushGeoA, bushGeoB, bushGeoC, bushGeoD], false);
-    addInstanced(bushGeo, leafMat, bushTransforms, leafDepthMat, true);
+    const bushGeoC = bushGeoA.clone().rotateY(Math.PI / 4).rotateX(0.25);
+    const bushGeo = mergeGeometries([bushGeoA, bushGeoB, bushGeoC], false);
+    this.bushMesh = addInstanced(bushGeo, leafMat, bushTransforms, undefined, true, false);
   }
 
   private scatterBoulders(rockMat: THREE.Material): void {
@@ -697,9 +865,15 @@ export class TreeAndPropSystem {
     return { felled: false, woodGained: 4 };
   }
 
-  public update(elapsed: number, sunDir: THREE.Vector3, sunColor: THREE.Color): void {
+  public update(
+    elapsed: number,
+    sunDir: THREE.Vector3,
+    sunColor: THREE.Color,
+    focusPos?: THREE.Vector3
+  ): void {
     this.leafUniforms.uTime.value = elapsed;
     this.leafUniforms.uSunDir.value.copy(sunDir);
     this.leafUniforms.uSunColor.value.copy(sunColor);
+    if (focusPos) this.leafUniforms.uFocusPos.value.copy(focusPos);
   }
 }

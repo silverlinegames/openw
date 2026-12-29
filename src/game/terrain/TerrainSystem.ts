@@ -4,6 +4,7 @@ import {
   getBiomeWeights,
   getTerrainHeight,
   getTerrainNormal,
+  getTrailFactor,
   HALF_WORLD,
   TERRAIN_SEGMENTS,
   WATER_LEVEL,
@@ -141,20 +142,24 @@ export class TerrainSystem {
         .replace(
           "#include <map_fragment>",
           /* glsl */ `
-          vec2 uvGrass = vTerrainWorldPos.xz * 0.14;
-          vec2 uvGrassMacro = vTerrainWorldPos.xz * 0.037;
-          vec2 uvSoil = vTerrainWorldPos.xz * 0.16;
-
-          vec3 grassCol = mix(
-            texture2D(uGrassMap, uvGrass).rgb,
-            texture2D(uGrassMap, uvGrassMacro).rgb,
-            0.35
-          );
-          vec3 rockCol = sampleTriplanar(uRockMap, vTerrainWorldPos, vTerrainWorldNormal, 0.075);
-          vec3 soilCol = texture2D(uSoilMap, uvSoil).rgb;
-
           vec3 splatW = normalize(vSplat + vec3(0.0001));
           splatW /= (splatW.x + splatW.y + splatW.z);
+
+          vec2 uvGrass = vTerrainWorldPos.xz * 0.14;
+          vec3 grassCol = vec3(0.0);
+          if (splatW.x > 0.015) {
+            grassCol = mix(
+              texture2D(uGrassMap, uvGrass).rgb,
+              texture2D(uGrassMap, vTerrainWorldPos.xz * 0.037).rgb,
+              0.35
+            );
+          }
+          vec3 rockCol = splatW.y > 0.015
+            ? sampleTriplanar(uRockMap, vTerrainWorldPos, vTerrainWorldNormal, 0.075)
+            : vec3(0.0);
+          vec3 soilCol = splatW.z > 0.015
+            ? texture2D(uSoilMap, vTerrainWorldPos.xz * 0.16).rgb
+            : vec3(0.0);
 
           vec3 albedo = grassCol * splatW.x + rockCol * splatW.y + soilCol * splatW.z;
 
@@ -181,23 +186,26 @@ export class TerrainSystem {
         .replace(
           "#include <normal_fragment_maps>",
           /* glsl */ `
-          vec3 nGrass = texture2D(uGrassNormal, vTerrainWorldPos.xz * 0.14).xyz * 2.0 - 1.0;
-          vec3 nRock = sampleTriplanar(uRockNormal, vTerrainWorldPos, vTerrainWorldNormal, 0.075) * 2.0 - 1.0;
-          vec3 nSoil = texture2D(uSoilNormal, vTerrainWorldPos.xz * 0.16).xyz * 2.0 - 1.0;
-          vec3 nw = vSplat / max(vSplat.x + vSplat.y + vSplat.z, 0.001);
-          vec3 blendedN = normalize(nGrass * nw.x + nRock * nw.y + nSoil * nw.z);
-          // Perturb view normal gently for realistic sunlit micro-relief
-          normal = normalize(normal + vec3(blendedN.x, blendedN.y, 0.0) * 0.34);
+          float camDistT = length(cameraPosition - vTerrainWorldPos);
+          if (camDistT < 135.0) {
+            vec3 nw = vSplat / max(vSplat.x + vSplat.y + vSplat.z, 0.001);
+            vec3 nGrass = nw.x > 0.02 ? texture2D(uGrassNormal, vTerrainWorldPos.xz * 0.14).xyz * 2.0 - 1.0 : vec3(0.0, 0.0, 1.0);
+            vec3 nRock = nw.y > 0.02 ? sampleTriplanar(uRockNormal, vTerrainWorldPos, vTerrainWorldNormal, 0.075) * 2.0 - 1.0 : vec3(0.0, 0.0, 1.0);
+            vec3 nSoil = nw.z > 0.02 ? texture2D(uSoilNormal, vTerrainWorldPos.xz * 0.16).xyz * 2.0 - 1.0 : vec3(0.0, 0.0, 1.0);
+            vec3 blendedN = normalize(nGrass * nw.x + nRock * nw.y + nSoil * nw.z);
+            float fadeN = 1.0 - smoothstep(95.0, 135.0, camDistT);
+            normal = normalize(normal + vec3(blendedN.x, blendedN.y, 0.0) * (0.34 * fadeN));
+          }
           `
         );
     };
 
     this.mesh = new THREE.Mesh(geo, mat);
     this.mesh.receiveShadow = true;
-    this.mesh.castShadow = true;
+    this.mesh.castShadow = false; // Terrain should never self-cast shadows (massive perf win + zero acne)
 
-    // Shared 1024x1024 RGBA Float DataTexture (R: height, G: slopeY, B: grassWeight)
-    const texSize = 1024;
+    // Shared 512x512 RGBA Float DataTexture (R: height, G: slopeY, B: grassWeight)
+    const texSize = 512;
     const data = new Float32Array(texSize * texSize * 4);
     for (let j = 0; j < texSize; j++) {
       const z = (j / (texSize - 1) - 0.5) * WORLD_SIZE;
@@ -211,7 +219,7 @@ export class TerrainSystem {
         data[idx + 0] = h;
         data[idx + 1] = ny;
         data[idx + 2] = w.grass;
-        data[idx + 3] = 1.0;
+        data[idx + 3] = getTrailFactor(x, z); // Pack dirt road mask in alpha (zero extra GPU lookup!)
       }
     }
 

@@ -43,6 +43,7 @@ export class WaterSystem {
   private mainOrigBeforeRender: THREE.Object3D["onBeforeRender"];
   private upperOrigBeforeRender: THREE.Object3D["onBeforeRender"];
   private reflectionFrame = 0;
+  private hiddenDuringReflection: THREE.Object3D[] = [];
 
   constructor(
     scene: THREE.Scene,
@@ -51,15 +52,15 @@ export class WaterSystem {
     terrainDataTexture: THREE.DataTexture
   ) {
     // 1. Main Lagoon + Eastern Lake + Outflow River Deep Reflective Water Surface
-    const waterGeo = new THREE.PlaneGeometry(740, 740, 140, 140);
+    const waterGeo = new THREE.PlaneGeometry(740, 740, 96, 96);
     this.mainWater = new Water(waterGeo, {
-      textureWidth: 1536,
-      textureHeight: 1536,
+      textureWidth: 768,
+      textureHeight: 768,
       waterNormals: textures.waterNormal,
       sunDirection: sunDirection.clone(),
       sunColor: 0xfff6e8,
       waterColor: 0x053452,
-      distortionScale: 1.45,
+      distortionScale: 1.48,
       fog: true,
     });
     this.mainWater.rotation.x = -Math.PI / 2;
@@ -98,22 +99,30 @@ export class WaterSystem {
       uSkyColor: { value: new THREE.Color(0x8ec8ff) },
     };
 
-    const fallHeight = WATERFALL_POS.topY - WATERFALL_POS.bottomY + 1.2;
-    const fallGeo = new THREE.PlaneGeometry(WATERFALL_POS.width, fallHeight, 24, 36);
-    const pos = fallGeo.attributes.position as THREE.BufferAttribute;
-    for (let i = 0; i < pos.count; i++) {
-      const lx = pos.getX(i);
-      const ly = pos.getY(i);
-      // t = 0 at top lip, 1 at bottom plunge
-      const t = 1 - (ly + fallHeight / 2) / fallHeight;
-      // Parabolic ballistic water arc forward (+Z) as water pours over the cliff edge
-      const arcZ = Math.pow(t, 0.72) * 5.2 + Math.sin(lx * 0.55) * 0.45;
-      // Slight widening near plunge pool
-      const spreadX = lx * (1 + t * 0.24);
-      pos.setX(i, spreadX);
-      pos.setZ(i, arcZ);
-    }
-    fallGeo.computeVertexNormals();
+    const fallHeight = WATERFALL_POS.topY - WATERFALL_POS.bottomY + 1.4;
+
+    const makeCascadeGeo = (w: number, arcScale: number, spread: number, zOff: number, bulge: number) => {
+      const geo = new THREE.PlaneGeometry(w, fallHeight, 32, 44);
+      const pos = geo.attributes.position as THREE.BufferAttribute;
+      for (let i = 0; i < pos.count; i++) {
+        const lx = pos.getX(i);
+        const ly = pos.getY(i);
+        const t = 1 - (ly + fallHeight / 2) / fallHeight; // 0 top lip -> 1 bottom plunge
+        // Tuck top lip cleanly back over cliff edge, curve gracefully outward then drop steeply
+        const topTuck = -Math.pow(Math.max(0, 0.14 - t) / 0.14, 2.0) * 2.6;
+        const arcZ =
+          topTuck +
+          Math.pow(t, 0.58) * arcScale +
+          Math.sin((lx / Math.max(1, w)) * Math.PI * 2.0) * 0.45 +
+          Math.cos((lx / w) * Math.PI) * bulge +
+          zOff;
+        const spreadX = lx * (1 + t * spread);
+        pos.setX(i, spreadX);
+        pos.setZ(i, arcZ);
+      }
+      geo.computeVertexNormals();
+      return geo;
+    };
 
     const waterfallMat = new THREE.ShaderMaterial({
       transparent: true,
@@ -156,55 +165,99 @@ export class WaterSystem {
         }
 
         float fbm(vec2 p) {
-          float s = 0.0;
-          float a = 0.5;
-          for (int i = 0; i < 4; i++) {
-            s += a * noise(p);
-            p *= 2.04;
-            a *= 0.5;
-          }
+          // 2-octave fast turbulent flow (2× faster GPU shader, crisp streaks!)
+          float s = noise(p) * 0.65;
+          s += noise(p * 2.15 + vec2(1.7, 3.1)) * 0.35;
           return s;
         }
 
         void main() {
-          // Accelerated falling UV flow
-          float fallT = 1.0 - vUv.y;
-          vec2 flowUv1 = vec2(vUv.x * 7.5, vUv.y * 5.0 + uTime * 2.55);
-          vec2 flowUv2 = vec2(vUv.x * 13.0 + 1.3, vUv.y * 8.5 + uTime * 3.85);
+          float fallT = 1.0 - vUv.y; // 0.0 at top cliff lip -> 1.0 at bottom plunge
 
-          float n1 = fbm(flowUv1);
-          float n2 = fbm(flowUv2);
-          float streak = smoothstep(0.32, 0.78, n1 * 0.6 + n2 * 0.4);
+          // CONSTANT downward scroll speeds (vUv.y + uTime * const moves strictly DOWN toward y=0!)
+          // Never multiply uTime by fallT — that caused the horizontal zebra stripes rising upward!
+          // High X frequency vs low Y frequency creates long silky vertical falling water ribbons.
+          vec2 uvA = vec2(vUv.x * 14.0, vUv.y * 1.45 + uTime * 1.35);
+          vec2 uvB = vec2(vUv.x * 26.0 + 3.7, vUv.y * 2.35 + uTime * 2.05);
+          vec2 uvC = vec2(vUv.x * 7.5 - 1.4, vUv.y * 0.95 + uTime * 0.92);
 
-          // Extra aeration foam at top lip and bottom plunge
-          float lipFoam = smoothstep(0.18, 0.0, fallT) * 0.45;
-          float plungeFoam = smoothstep(0.68, 1.0, fallT) * 0.65;
-          float foam = clamp(streak + lipFoam + plungeFoam, 0.0, 1.0);
+          float n1 = fbm(uvA);
+          float n2 = fbm(uvB);
+          float n3 = noise(uvC);
 
-          // Soft side feathering
-          float edgeX = smoothstep(0.0, 0.14, vUv.x) * smoothstep(1.0, 0.86, vUv.x);
-          float edgeY = smoothstep(0.0, 0.06, fallT) * smoothstep(1.0, 0.92, fallT);
+          // Combine into crisp elongated vertical chutes & frothy falling streaks
+          float ribbon = smoothstep(0.30, 0.76, n1 * 0.52 + n2 * 0.34 + n3 * 0.14);
+          float chutes = 0.72 + 0.28 * sin(vUv.x * 15.7 + n3 * 1.6);
 
-          vec3 waterTint = mix(uSkyColor * 0.65, vec3(0.18, 0.45, 0.52), 0.55);
-          vec3 foamCol = mix(vec3(0.84, 0.93, 0.97), uSunColor, 0.25);
+          // White churning crest over the lip + aerated whitewater buildup near bottom plunge
+          float lipFoam = smoothstep(0.16, 0.0, fallT) * 0.68;
+          float plungeFoam = smoothstep(0.62, 1.0, fallT) * 0.76;
+          float foam = clamp(ribbon * chutes + lipFoam + plungeFoam, 0.0, 1.0);
+
+          // Soft organic side breakup so edges look like wild water, not a hard rectangle
+          float edgeNoise = (n3 - 0.5) * 0.10;
+          float edgeX = smoothstep(0.0, 0.13, vUv.x + edgeNoise) * smoothstep(1.0, 0.87, vUv.x - edgeNoise);
+          float edgeY = smoothstep(0.0, 0.05, fallT) * smoothstep(1.0, 0.91, fallT);
+
+          // Deep glacial sapphire-teal core blending into sparkling white falling ribbons
+          vec3 deepCore = mix(vec3(0.04, 0.28, 0.46), uSkyColor * 0.52, 0.42);
+          vec3 midTurq = vec3(0.22, 0.60, 0.76);
+          vec3 waterTint = mix(deepCore, midTurq, smoothstep(0.22, 0.78, n1));
+          vec3 foamCol = mix(vec3(0.90, 0.96, 1.0), uSunColor, 0.14);
           vec3 col = mix(waterTint, foamCol, foam);
 
-          float alpha = edgeX * edgeY * mix(0.42, 0.94, foam);
+          float alpha = edgeX * edgeY * mix(0.62, 0.96, foam);
           gl_FragColor = vec4(col, alpha);
         }
       `,
     });
 
-    const fallMesh = new THREE.Mesh(fallGeo, waterfallMat);
-    fallMesh.position.set(
-      WATERFALL_POS.x,
-      WATERFALL_POS.bottomY + fallHeight / 2 - 0.5,
-      WATERFALL_POS.z
-    );
-    this.waterfallGroup.add(fallMesh);
+    // Outer spray curtain shader (lighter, faster white veil)
+    const veilMat = waterfallMat.clone();
+    veilMat.uniforms = this.waterfallUniforms;
+    veilMat.fragmentShader = waterfallMat.fragmentShader
+      .replace(
+        "float alpha = edgeX * edgeY * mix(0.62, 0.96, foam);",
+        "float alpha = edgeX * edgeY * smoothstep(0.32, 0.88, foam) * 0.56;"
+      )
+      .replace(
+        "vec3 col = mix(waterTint, foamCol, foam);",
+        "vec3 col = mix(vec3(0.76, 0.90, 0.98), foamCol, 0.78);"
+      );
 
-    // Expanding foam plunge ring on lagoon surface at waterfall impact point
-    const ringGeo = new THREE.PlaneGeometry(24, 18);
+    // Layer 1: Wide thick inner deep-water cascade
+    const mainFall = new THREE.Mesh(
+      makeCascadeGeo(WATERFALL_POS.width, 5.2, 0.28, 0.0, 0.75),
+      waterfallMat
+    );
+    mainFall.position.set(WATERFALL_POS.x, WATERFALL_POS.bottomY + fallHeight / 2 - 0.5, WATERFALL_POS.z);
+    this.waterfallGroup.add(mainFall);
+
+    // Layer 2: Forward billowing white-water veil for 3D parallax depth
+    const outerVeil = new THREE.Mesh(
+      makeCascadeGeo(WATERFALL_POS.width * 1.12, 6.4, 0.36, 1.35, 1.15),
+      veilMat
+    );
+    outerVeil.position.set(WATERFALL_POS.x, WATERFALL_POS.bottomY + fallHeight / 2 - 0.6, WATERFALL_POS.z);
+    this.waterfallGroup.add(outerVeil);
+
+    // Layer 3: Flanking rocky side spillover streams for a dramatic wide waterfall
+    const leftSpill = new THREE.Mesh(
+      makeCascadeGeo(5.6, 4.6, 0.32, -0.5, 0.3),
+      veilMat
+    );
+    leftSpill.position.set(WATERFALL_POS.x - WATERFALL_POS.width * 0.52, WATERFALL_POS.bottomY + fallHeight / 2 - 0.9, WATERFALL_POS.z + 0.6);
+    this.waterfallGroup.add(leftSpill);
+
+    const rightSpill = new THREE.Mesh(
+      makeCascadeGeo(6.2, 4.9, 0.34, -0.4, 0.35),
+      veilMat
+    );
+    rightSpill.position.set(WATERFALL_POS.x + WATERFALL_POS.width * 0.54, WATERFALL_POS.bottomY + fallHeight / 2 - 0.8, WATERFALL_POS.z + 0.4);
+    this.waterfallGroup.add(rightSpill);
+
+    // Wide boiling foam plunge pool ring
+    const ringGeo = new THREE.PlaneGeometry(36, 24);
     ringGeo.rotateX(-Math.PI / 2);
     this.splashRingMat = new THREE.ShaderMaterial({
       transparent: true,
@@ -226,21 +279,22 @@ export class WaterSystem {
         varying vec2 vUv;
         void main() {
           vec2 p = (vUv - 0.5) * 2.0;
-          float d = length(vec2(p.x * 0.85, p.y * 1.15));
-          float ring1 = sin((d * 10.0) - uTime * 4.5) * 0.5 + 0.5;
-          float core = 1.0 - smoothstep(0.15, 0.72, d);
-          float ripples = ring1 * (1.0 - smoothstep(0.25, 0.95, d)) * 0.55;
-          float alpha = clamp(core * 0.82 + ripples, 0.0, 0.9) * (1.0 - smoothstep(0.75, 1.0, d));
-          vec3 col = mix(vec3(0.82, 0.93, 0.97), uSunColor, 0.22);
+          float d = length(vec2(p.x * 0.80, p.y * 1.15));
+          float ring1 = sin((d * 11.0) - uTime * 4.8) * 0.5 + 0.5;
+          float ring2 = sin((d * 19.0) - uTime * 6.5 + p.x * 2.4) * 0.5 + 0.5;
+          float core = 1.0 - smoothstep(0.12, 0.68, d);
+          float ripples = (ring1 * 0.65 + ring2 * 0.35) * (1.0 - smoothstep(0.20, 0.96, d)) * 0.62;
+          float alpha = clamp(core * 0.72 + ripples, 0.0, 0.82) * (1.0 - smoothstep(0.70, 1.0, d));
+          vec3 col = mix(vec3(0.84, 0.94, 0.98), uSunColor, 0.16);
           gl_FragColor = vec4(col, alpha);
         }
       `,
     });
     const splashRing = new THREE.Mesh(ringGeo, this.splashRingMat);
-    splashRing.position.set(WATERFALL_POS.x, WATER_LEVEL + 0.06, WATERFALL_POS.z + 5.2);
+    splashRing.position.set(WATERFALL_POS.x, WATER_LEVEL + 0.06, WATERFALL_POS.z + 5.8);
     this.waterfallGroup.add(splashRing);
 
-    // 4. Mist & Spray Particle System around Waterfall Plunge Pool
+    // 4. Soft Translucent Mist & Spray (replaces the old harsh opaque snowball!)
     this.mistPositions = new Float32Array(this.mistCount * 3);
     this.mistVelocities = new Float32Array(this.mistCount * 3);
     this.mistAges = new Float32Array(this.mistCount);
@@ -265,8 +319,9 @@ export class WaterSystem {
         void main() {
           vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
           float life = clamp(aAge, 0.0, 1.0);
-          vAlpha = sin(life * 3.14159) * 0.36;
-          gl_PointSize = mix(28.0, 88.0, life) * (120.0 / max(-mvPos.z, 1.0));
+          // Delicate airy waterfall spray — translucent, never a solid white ball
+          vAlpha = sin(life * 3.14159) * 0.13;
+          gl_PointSize = mix(36.0, 110.0, life) * (105.0 / max(-mvPos.z, 1.0));
           gl_Position = projectionMatrix * mvPos;
         }
       `,
@@ -275,8 +330,8 @@ export class WaterSystem {
         varying float vAlpha;
         void main() {
           float d = length(gl_PointCoord - 0.5) * 2.0;
-          float soft = pow(max(0.0, 1.0 - d), 1.8);
-          vec3 col = mix(vec3(0.86, 0.94, 0.98), uSunColor, 0.25);
+          float soft = pow(max(0.0, 1.0 - d), 2.4);
+          vec3 col = mix(vec3(0.84, 0.94, 0.98), uSunColor, 0.18);
           gl_FragColor = vec4(col, soft * vAlpha);
         }
       `,
@@ -474,10 +529,10 @@ export class WaterSystem {
         if (waterDepth <= 0.004) discard;
 
         float theta = max( dot( eyeDirection, surfaceNormal ), 0.0 );
-        // Physically-based Schlick Fresnel for water (IOR = 1.333 -> F0 = 0.0204)
+        // Physically-based Schlick Fresnel for water (IOR = 1.333 -> F0 = 0.0204), balanced so water preserves rich alpine depth & crisp reflections without turning white
         float rf0 = 0.0204;
-        float fresnel = rf0 + ( 1.0 - rf0 ) * pow( clamp( 1.0 - theta, 0.0, 1.0 ), 5.0 );
-        float reflectance = clamp( mix(0.03, 0.95, fresnel), 0.03, 0.95 );
+        float fresnel = rf0 + ( 1.0 - rf0 ) * pow( clamp( 1.0 - theta, 0.0, 1.0 ), 4.2 );
+        float reflectance = clamp( mix(0.05, 0.72, fresnel), 0.05, 0.72 );
 
         // Rich darker sapphire-teal alpine water palette
         vec3 shallowCol = vec3(0.04, 0.34, 0.46);
@@ -505,17 +560,18 @@ export class WaterSystem {
         float combinedFoam = clamp(shoreFoam + clamp(rippleFoam, 0.0, 0.9), 0.0, 1.0);
         vec3 foamCol = mix(vec3(0.84, 0.93, 0.98), sunColor, 0.14);
 
-        // True-color planar mirror reflections of sky, clouds, cliffs, trees & buildings
-        vec3 skyFallback = mix(vec3(0.18, 0.44, 0.66), vec3(0.58, 0.78, 0.95), clamp(1.0 - theta, 0.0, 1.0));
-        vec3 mirrorCol = mix(reflectionSample * 0.96, skyFallback, pow(clamp(1.0 - theta, 0.0, 1.0), 6.0) * 0.16);
+        // True-color planar mirror reflections of cliffs, trees, cabin & sky with soft HDR highlight rolloff
+        vec3 clampedRefl = reflectionSample / (vec3(1.0) + max(reflectionSample, vec3(0.0)) * 0.42);
+        vec3 skyFallback = mix(vec3(0.14, 0.36, 0.56), vec3(0.46, 0.66, 0.86), clamp(1.0 - theta, 0.0, 1.0));
+        vec3 mirrorCol = mix(clampedRefl * vec3(0.76, 0.84, 0.92), skyFallback, pow(clamp(1.0 - theta, 0.0, 1.0), 6.0) * 0.14);
         vec3 cleanReflection = mix(skyFallback, mirrorCol, uUseReflection);
-        vec3 albedo = mix(waterLit, cleanReflection, reflectance) + specularLight * 1.45;
+        vec3 albedo = mix(waterLit, cleanReflection, reflectance) + specularLight * 0.95;
         albedo = mix(albedo, foamCol, combinedFoam * 0.74);
 
-        float outAlpha = mix(0.46, 0.97, smoothstep(0.04, 1.8, waterDepth));
-        outAlpha = max(outAlpha, reflectance * 0.85);
-        outAlpha = max(outAlpha, combinedFoam * 0.82);
-        outAlpha = clamp(outAlpha, 0.0, 0.98);
+        float outAlpha = mix(0.48, 0.96, smoothstep(0.04, 1.8, waterDepth));
+        outAlpha = max(outAlpha, reflectance * 0.70);
+        outAlpha = max(outAlpha, combinedFoam * 0.80);
+        outAlpha = clamp(outAlpha, 0.0, 0.96);
 
         gl_FragColor = vec4( albedo, outAlpha );
         `
@@ -598,29 +654,71 @@ export class WaterSystem {
     this.mistPoints.geometry.attributes.aAge.needsUpdate = true;
   }
 
+  public setHiddenDuringReflection(objects: THREE.Object3D[]): void {
+    this.hiddenDuringReflection = objects;
+  }
+
   public setQuality(quality: GraphicsQuality): void {
     const mode = GRAPHICS_PRESETS[quality].waterReflection;
     const useMainRefl = mode === "off" ? 0.0 : 1.0;
-    const useUpperRefl = mode === "full" ? 1.0 : 0.0;
 
     this.mainWater.material.uniforms.uUseReflection.value = useMainRefl;
-    this.upperRiverWater.material.uniforms.uUseReflection.value = useUpperRefl;
+    // Upper elevated river always uses crisp procedural sky Fresnel (avoids an entire redundant scene pass)
+    this.upperRiverWater.material.uniforms.uUseReflection.value = 0.0;
+    this.upperRiverWater.onBeforeRender = () => {};
+    void this.upperOrigBeforeRender;
+
+    const runMainWithCull: THREE.Object3D["onBeforeRender"] = (
+      renderer,
+      scene,
+      camera,
+      geometry,
+      material,
+      group
+    ) => {
+      const prevVis = this.hiddenDuringReflection.map((o) => o.visible);
+      for (const o of this.hiddenDuringReflection) o.visible = false;
+      this.mainOrigBeforeRender.call(
+        this.mainWater,
+        renderer,
+        scene,
+        camera,
+        geometry,
+        material,
+        group
+      );
+      for (let i = 0; i < this.hiddenDuringReflection.length; i++) {
+        this.hiddenDuringReflection[i].visible = prevVis[i];
+      }
+    };
 
     if (mode === "full") {
-      this.mainWater.onBeforeRender = this.mainOrigBeforeRender;
-      this.upperRiverWater.onBeforeRender = this.upperOrigBeforeRender;
+      this.mainWater.onBeforeRender = runMainWithCull;
     } else if (mode === "throttled") {
-      const mainOrig = this.mainOrigBeforeRender;
-      this.mainWater.onBeforeRender = (renderer, scene, camera, geometry, material, group) => {
+      const stepSkip = quality === "high" ? 2 : 3;
+      this.mainWater.onBeforeRender = (
+        renderer,
+        scene,
+        camera,
+        geometry,
+        material,
+        group
+      ) => {
         this.reflectionFrame++;
-        if (this.reflectionFrame % 2 === 0) {
-          mainOrig.call(this.mainWater, renderer, scene, camera, geometry, material, group);
+        if (this.reflectionFrame % stepSkip === 0) {
+          runMainWithCull.call(
+            this.mainWater,
+            renderer,
+            scene,
+            camera,
+            geometry,
+            material,
+            group
+          );
         }
       };
-      this.upperRiverWater.onBeforeRender = () => {};
     } else {
       this.mainWater.onBeforeRender = () => {};
-      this.upperRiverWater.onBeforeRender = () => {};
     }
   }
 }

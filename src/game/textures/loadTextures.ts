@@ -14,6 +14,10 @@ export interface GameTextures {
   waterNormal: THREE.Texture;
   woodPlanks: THREE.Texture;
   woodPlanksNormal: THREE.Texture;
+  woodDark: THREE.Texture;
+  stoneBrick: THREE.Texture;
+  concreteLight: THREE.Texture;
+  metalPanel: THREE.Texture;
 }
 
 function loadTex(
@@ -71,6 +75,10 @@ export async function loadAllGameTextures(
     waterNormal,
     woodPlanks,
     woodPlanksNormal,
+    woodDark,
+    stoneBrick,
+    concreteLight,
+    metalPanel,
   ] = await Promise.all([
     loadTex(loader, "./textures/meadow_grass.jpg", { srgb: true, anisotropy: maxAniso }),
     loadTex(loader, "./textures/meadow_grass_normal.png", { srgb: false, anisotropy: maxAniso }),
@@ -85,6 +93,10 @@ export async function loadAllGameTextures(
     loadTex(loader, "./textures/water_normal.png", { srgb: false, anisotropy: maxAniso }),
     loadTex(loader, "./textures/wood_planks.jpg", { srgb: true, anisotropy: maxAniso }),
     loadTex(loader, "./textures/wood_planks_normal.png", { srgb: false, anisotropy: maxAniso }),
+    loadTex(loader, "./textures/wood_dark.jpg", { srgb: true, anisotropy: maxAniso }),
+    loadTex(loader, "./textures/stone_brick.jpg", { srgb: true, anisotropy: maxAniso }),
+    loadTex(loader, "./textures/concrete_light.jpg", { srgb: true, anisotropy: maxAniso }),
+    loadTex(loader, "./textures/metal_panel.jpg", { srgb: true, anisotropy: maxAniso }),
   ]);
 
   return {
@@ -101,5 +113,9 @@ export async function loadAllGameTextures(
     waterNormal,
     woodPlanks,
     woodPlanksNormal,
+    woodDark,
+    stoneBrick,
+    concreteLight,
+    metalPanel,
   };
 }

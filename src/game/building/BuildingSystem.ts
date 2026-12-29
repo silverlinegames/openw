@@ -264,7 +264,9 @@ export class BuildingSystem {
   }
 
   public rotateYaw(deltaDeg: number): void {
-    this.yawDeg = (this.yawDeg + deltaDeg + 360) % 360;
+    const step = this.snapEnabled ? 90 : deltaDeg;
+    const raw = (this.yawDeg + step + 360) % 360;
+    this.yawDeg = this.snapEnabled ? (Math.round(raw / 90) * 90) % 360 : raw;
   }
 
   public cycleTilt(): void {
@@ -306,7 +308,8 @@ export class BuildingSystem {
     materialId: MaterialId,
     colorHex: string,
     finish: FinishType,
-    role: PartBoxSpec["role"]
+    role: PartBoxSpec["role"],
+    pieceType?: BuildPieceType
   ): THREE.MeshStandardMaterial {
     const preset =
       MATERIAL_PRESETS.find((m) => m.id === materialId) ?? MATERIAL_PRESETS[0];
@@ -314,21 +317,40 @@ export class BuildingSystem {
       FINISH_OPTIONS.find((f) => f.id === finish) ?? FINISH_OPTIONS[1];
     const roughness = THREE.MathUtils.clamp(
       preset.baseRoughness + finishOpt.roughnessDelta,
-      0.04,
+      0.03,
       0.98
     );
 
-    const tint = new THREE.Color(colorHex || "#ffffff");
+    const tint = new THREE.Color(colorHex || preset.defaultColor || "#ffffff");
     if (role === "trim") {
       tint.multiplyScalar(0.76);
     } else if (role === "accent") {
       tint.lerp(new THREE.Color(0xffffff), 0.35);
     } else if (role === "glow") {
+      const isNeon = pieceType === "neon_bar";
+      const isFire = pieceType === "campfire";
       return new THREE.MeshStandardMaterial({
-        color: 0xffe4a8,
-        emissive: 0xffb347,
-        emissiveIntensity: 0.2,
-        roughness: 0.25,
+        color: isNeon ? 0xa5f3fc : isFire ? 0xffb347 : 0xffe8b6,
+        emissive: isNeon ? 0x06b6d4 : isFire ? 0xff6b00 : 0xffbe55,
+        emissiveIntensity: isNeon ? 1.8 : 0.85,
+        roughness: 0.18,
+      });
+    }
+
+    // Real crystal / tinted architectural glass with crisp Fresnel reflections
+    if (materialId === "glass" || materialId === "tintedglass") {
+      const isClear = materialId === "glass";
+      return new THREE.MeshPhysicalMaterial({
+        color: colorHex && colorHex !== "#ffffff" ? tint : new THREE.Color(preset.defaultColor),
+        roughness: isClear ? 0.04 : 0.07,
+        metalness: isClear ? 0.04 : 0.12,
+        transparent: true,
+        opacity: isClear ? 0.30 : 0.56,
+        reflectivity: 0.95,
+        clearcoat: 1.0,
+        clearcoatRoughness: 0.04,
+        ior: 1.52,
+        depthWrite: false,
       });
     }
 
@@ -346,11 +368,23 @@ export class BuildingSystem {
         role === "trim"
           ? this.textures.treeBarkNormal
           : this.textures.woodPlanksNormal;
-      mat.normalScale = new THREE.Vector2(0.9, 0.9);
+      mat.normalScale = new THREE.Vector2(0.85, 0.85);
+    } else if (materialId === "darkwood") {
+      mat.map = this.textures.woodDark;
+      mat.normalMap = this.textures.woodPlanksNormal;
+      mat.normalScale = new THREE.Vector2(0.85, 0.85);
     } else if (materialId === "stone") {
       mat.map = this.textures.cliffRock;
       mat.normalMap = this.textures.cliffRockNormal;
       mat.normalScale = new THREE.Vector2(1.0, 1.0);
+    } else if (materialId === "brick") {
+      mat.map = this.textures.stoneBrick;
+      mat.normalMap = this.textures.cliffRockNormal;
+      mat.normalScale = new THREE.Vector2(0.75, 0.75);
+    } else if (materialId === "concrete") {
+      mat.map = this.textures.concreteLight;
+    } else if (materialId === "metal") {
+      mat.map = this.textures.metalPanel;
     }
 
     return mat;
@@ -380,13 +414,14 @@ export class BuildingSystem {
           : new THREE.BoxGeometry(part.w, part.h, part.d);
       const mat = isGhost
         ? this.ghostValidMat
-        : this.createMaterialForPiece(materialId, colorHex, finish, part.role);
+        : this.createMaterialForPiece(materialId, colorHex, finish, part.role, def.type);
 
       const mesh = new THREE.Mesh(geo, mat);
       mesh.position.set(part.offset[0], part.offset[1], part.offset[2]);
       mesh.rotation.set(part.rotX ?? 0, part.rotY ?? 0, part.rotZ ?? 0);
       if (!isGhost) {
-        mesh.castShadow = materialId !== "glass";
+        mesh.castShadow =
+          materialId !== "glass" && materialId !== "tintedglass" && part.role !== "glow";
         mesh.receiveShadow = true;
       }
       grp.add(mesh);
@@ -509,8 +544,12 @@ export class BuildingSystem {
     this.ghostGroup.visible = true;
 
     let targetPos = rawPoint.clone();
-    let rotY = THREE.MathUtils.degToRad(this.yawDeg);
-    const rotX = this.tiltAngles[this.tiltIndex];
+    let rotY = this.snapEnabled
+      ? Math.round(this.yawDeg / 90) * (Math.PI / 2)
+      : THREE.MathUtils.degToRad(this.yawDeg);
+    const isStructuralPiece = def.category === "estructuras";
+    const rotX =
+      this.snapEnabled && isStructuralPiece ? 0 : this.tiltAngles[this.tiltIndex];
     let snappedToStructure = false;
 
     if (this.snapEnabled && this.pieces.length > 0 && rotX === 0) {
@@ -526,18 +565,44 @@ export class BuildingSystem {
       if (hit && hit.normal.y < 0.35 && hitPiece) {
         targetPos.addScaledVector(
           hit.normal,
-          def.type === "floor" ? 2.0 * this.scale : 0.25 * this.scale
+          def.type === "floor" || def.type === "roof" ? 2.0 * this.scale : 0.25 * this.scale
         );
       }
       if (this.snapEnabled) {
-        const gridXZ =
-          def.category === "muebles" || def.category === "interactivos"
-            ? 0.25
-            : def.type === "block" || def.type === "pillar"
-            ? 0.5
-            : 1.0;
-        targetPos.x = Math.round(targetPos.x / gridXZ) * gridXZ;
-        targetPos.z = Math.round(targetPos.z / gridXZ) * gridXZ;
+        // Strict orthogonal 4.0m world grid for floors/roofs/ramps so structures NEVER go crooked!
+        const isCell4 =
+          def.type === "floor" || def.type === "roof" || def.type === "ramp";
+        const isWallLike =
+          def.type === "wall" ||
+          def.type === "doorframe" ||
+          def.type === "window" ||
+          def.type === "arch" ||
+          def.type === "fence";
+        const gridXZ = isCell4
+          ? 4.0
+          : isWallLike
+          ? 2.0
+          : def.category === "muebles" || def.category === "interactivos"
+          ? 0.5
+          : 1.0;
+
+        if (isCell4) {
+          targetPos.x = Math.round(targetPos.x / 4.0) * 4.0;
+          targetPos.z = Math.round(targetPos.z / 4.0) * 4.0;
+        } else if (isWallLike) {
+          // Lock wall centerline along cell edge (parallel to X or Z)
+          const rotStep = Math.round(rotY / (Math.PI / 2)) % 2;
+          if (rotStep === 0) {
+            targetPos.x = Math.round(targetPos.x / 4.0) * 4.0;
+            targetPos.z = Math.round((targetPos.z - 2.0) / 4.0) * 4.0 + 2.0;
+          } else {
+            targetPos.x = Math.round((targetPos.x - 2.0) / 4.0) * 4.0 + 2.0;
+            targetPos.z = Math.round(targetPos.z / 4.0) * 4.0;
+          }
+        } else {
+          targetPos.x = Math.round(targetPos.x / gridXZ) * gridXZ;
+          targetPos.z = Math.round(targetPos.z / gridXZ) * gridXZ;
+        }
       }
 
       if (!hitPiece) {
@@ -550,7 +615,7 @@ export class BuildingSystem {
         );
         const elevatedY = minSurfaceY + 0.06;
         if (this.snapEnabled) {
-          targetPos.y = Math.max(targetPos.y, Math.ceil(elevatedY * 4) / 4);
+          targetPos.y = Math.max(targetPos.y, Math.ceil(elevatedY * 2) / 2);
         } else {
           targetPos.y = Math.max(targetPos.y, elevatedY);
         }
@@ -923,9 +988,11 @@ export class BuildingSystem {
         piece.data.material,
         piece.data.color,
         piece.data.finish,
-        pm.role
+        pm.role,
+        piece.data.type
       );
-      pm.mesh.castShadow = piece.data.material !== "glass";
+      pm.mesh.castShadow =
+        piece.data.material !== "glass" && piece.data.material !== "tintedglass";
       oldMat.dispose();
     }
     this.highlightedPiece = null;
@@ -1172,10 +1239,19 @@ export class BuildingSystem {
 
     let pointLight: THREE.PointLight | undefined;
     if (def.interactiveKind === "lamp") {
-      const range = data.type === "lamp_ctrl" ? 24 : 16;
-      const intensity = data.type === "lamp_ctrl" ? 26 : 15;
-      pointLight = new THREE.PointLight(0xffdfb0, data.active ? intensity : 0, range, 1.6);
-      pointLight.position.set(0, data.type === "lamp_ctrl" ? 0.65 : 1.9, 0);
+      const isBig = data.type === "lamp_ctrl";
+      const isNeon = data.type === "neon_bar";
+      const isFire = data.type === "campfire";
+      const isCeiling = data.type === "ceiling_light";
+      const color = isNeon ? 0x22d3ee : isFire ? 0xff8c2b : isCeiling ? 0xfff5dc : 0xffdfb0;
+      const range = isBig ? 24 : isNeon ? 18 : isFire ? 17 : 15;
+      const intensity = isBig ? 28 : isNeon ? 18 : isFire ? 20 : 14;
+      pointLight = new THREE.PointLight(color, data.active ? intensity : 0, range, 1.55);
+      pointLight.position.set(
+        0,
+        isBig ? 0.65 : isFire ? 0.85 : isCeiling ? -0.35 : isNeon ? -0.15 : 1.75,
+        data.type === "wall_lantern" ? 0.25 : 0
+      );
       grp.add(pointLight);
     }
 
@@ -1287,13 +1363,19 @@ export class BuildingSystem {
         }
       } else if (def.interactiveKind === "lamp") {
         const isBig = p.data.type === "lamp_ctrl";
+        const isNeon = p.data.type === "neon_bar";
+        const isFire = p.data.type === "campfire";
+        const flicker = isFire
+          ? 0.86 + Math.sin(performance.now() * 0.011 + p.data.pos[0]) * 0.14
+          : 1.0;
+        const baseInt = isBig ? 28 : isNeon ? 18 : isFire ? 20 : 14;
         if (p.pointLight) {
-          p.pointLight.intensity = p.animProgress * (isBig ? 26 : 15);
+          p.pointLight.intensity = p.animProgress * baseInt * flicker;
         }
         for (const gm of p.glowMeshes) {
           const mat = gm.material as THREE.MeshStandardMaterial;
-          mat.emissive.setHex(0xffc978);
-          mat.emissiveIntensity = 0.2 + p.animProgress * (isBig ? 2.4 : 1.5);
+          mat.emissive.setHex(isNeon ? 0x06b6d4 : isFire ? 0xff6b00 : 0xffc978);
+          mat.emissiveIntensity = (0.25 + p.animProgress * (isBig ? 2.4 : 1.8)) * flicker;
         }
       } else if (def.interactiveKind === "door") {
         const swingAngle = p.animProgress * (Math.PI * 0.52);
@@ -1485,11 +1567,12 @@ export class BuildingSystem {
           { x: 0, y: 0, z: -4 * s, rotY: 0 }
         );
       } else if (isWall(placingType)) {
+        // Exact ±2.0m edge sockets (eliminates the old ±1.86m grid drift!)
         out.push(
-          { x: 0, y: 0.25 * s, z: -1.86 * s, rotY: 0 },
-          { x: 0, y: 0.25 * s, z: 1.86 * s, rotY: Math.PI },
-          { x: -1.86 * s, y: 0.25 * s, z: 0, rotY: Math.PI / 2 },
-          { x: 1.86 * s, y: 0.25 * s, z: 0, rotY: -Math.PI / 2 }
+          { x: 0, y: 0.25 * s, z: -2.0 * s, rotY: 0 },
+          { x: 0, y: 0.25 * s, z: 2.0 * s, rotY: Math.PI },
+          { x: -2.0 * s, y: 0.25 * s, z: 0, rotY: Math.PI / 2 },
+          { x: 2.0 * s, y: 0.25 * s, z: 0, rotY: -Math.PI / 2 }
         );
       } else if (placingType === "ramp") {
         out.push(
@@ -1500,10 +1583,10 @@ export class BuildingSystem {
         );
       } else if (placingType === "pillar") {
         out.push(
-          { x: -1.82 * s, y: 0.25 * s, z: -1.82 * s, rotY: 0 },
-          { x: 1.82 * s, y: 0.25 * s, z: -1.82 * s, rotY: 0 },
-          { x: -1.82 * s, y: 0.25 * s, z: 1.82 * s, rotY: 0 },
-          { x: 1.82 * s, y: 0.25 * s, z: 1.82 * s, rotY: 0 }
+          { x: -1.9 * s, y: 0.25 * s, z: -1.9 * s, rotY: 0 },
+          { x: 1.9 * s, y: 0.25 * s, z: -1.9 * s, rotY: 0 },
+          { x: -1.9 * s, y: 0.25 * s, z: 1.9 * s, rotY: 0 },
+          { x: 1.9 * s, y: 0.25 * s, z: 1.9 * s, rotY: 0 }
         );
       } else if (placingType === "roof") {
         out.push(
@@ -1520,18 +1603,15 @@ export class BuildingSystem {
           { x: 0, y: 3.0 * s, z: 0, rotY: 0 }
         );
       } else if (placingType === "floor") {
+        // Exact ±2.0m back to 4×4m floor grid center (zero drift!)
         out.push(
-          { x: 0, y: 3.0 * s, z: -1.86 * s, rotY: 0 },
-          { x: 0, y: 3.0 * s, z: 1.86 * s, rotY: 0 },
-          { x: 0, y: 2.75 * s, z: -1.86 * s, rotY: 0 },
-          { x: 0, y: 2.75 * s, z: 1.86 * s, rotY: 0 }
+          { x: 0, y: 2.75 * s, z: -2.0 * s, rotY: 0 },
+          { x: 0, y: 2.75 * s, z: 2.0 * s, rotY: 0 }
         );
       } else if (placingType === "roof") {
         out.push(
-          { x: 0, y: 3.0 * s, z: -1.86 * s, rotY: 0, allowUserFlip: true },
-          { x: 0, y: 3.0 * s, z: 1.86 * s, rotY: Math.PI, allowUserFlip: true },
-          { x: 0, y: 3.0 * s, z: -1.86 * s, rotY: Math.PI, allowUserFlip: true },
-          { x: 0, y: 3.0 * s, z: 1.86 * s, rotY: 0, allowUserFlip: true }
+          { x: 0, y: 3.0 * s, z: -2.0 * s, rotY: 0, allowUserFlip: true },
+          { x: 0, y: 3.0 * s, z: 2.0 * s, rotY: Math.PI, allowUserFlip: true }
         );
       } else if (placingType === "door" && anchorType === "doorframe") {
         out.push({ x: 0, y: 0, z: 0, rotY: 0 });
@@ -1724,9 +1804,19 @@ export class BuildingSystem {
   public loadFromStorage(): void {
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
-      if (!raw) return;
+      if (!raw) {
+        this.seedStarterCabin();
+        return;
+      }
       const list = JSON.parse(raw) as SerializedPiece[];
-      if (!Array.isArray(list)) return;
+      if (!Array.isArray(list)) {
+        this.seedStarterCabin();
+        return;
+      }
+      if (list.length === 0) {
+        this.onStructuresChanged?.([]);
+        return;
+      }
       for (const item of list) {
         if (item && item.type && Array.isArray(item.pos) && CATALOG_BY_TYPE.has(item.type)) {
           this.spawnPiece(
@@ -1752,5 +1842,99 @@ export class BuildingSystem {
     } catch {
       // ignore corrupt storage
     }
+  }
+
+  /**
+   * Builds a small scenic lakeside cabin on first load so players immediately see
+   * real multi-material architecture overlooking the lagoon and waterfall.
+   */
+  private seedStarterCabin(): void {
+    // Snap starter cabin exactly to the global 4.0m build grid so player expansions align flush!
+    const cx = 12;
+    const cz = 56;
+    let maxH = -999;
+    for (let dx = -4; dx <= 4; dx += 4) {
+      for (let dz = -4; dz <= 8; dz += 4) {
+        maxH = Math.max(maxH, getTerrainHeight(cx + dx, cz + dz));
+      }
+    }
+    const y0 = Math.max(maxH + 0.12, 3.5);
+    const yWall = y0 + 0.25;
+    const yRoof = yWall + 3.0;
+    let idx = 0;
+
+    const add = (
+      type: BuildPieceType,
+      x: number,
+      y: number,
+      z: number,
+      rotY = 0,
+      material: MaterialId = "wood",
+      color = "#ffffff",
+      active = false
+    ) => {
+      idx++;
+      this.spawnPiece(
+        {
+          id: `starter_${idx}`,
+          type,
+          pos: [x, y, z],
+          rotY,
+          rotX: 0,
+          scale: 1,
+          material,
+          color,
+          finish: "satin",
+          active,
+          links: [],
+        },
+        false
+      );
+    };
+
+    // Wooden floor & porch (8m x 12m)
+    for (const fx of [cx - 2, cx + 2]) {
+      for (const fz of [cz - 2, cz + 2, cz + 6]) {
+        add("floor", fx, y0, fz, 0, "wood", fz === cz + 6 ? "#c89b6e" : "#ffffff");
+      }
+    }
+
+    // Corner support pillars grounding the cabin cleanly
+    for (const px of [cx - 3.8, cx + 3.8]) {
+      for (const pz of [cz - 3.8, cz + 3.8, cz + 7.8]) {
+        add("pillar", px, y0 - 2.6, pz, 0, "stone", "#d6d2c9");
+      }
+    }
+
+    // Front wall facing player/porch (doorframe + window)
+    add("doorframe", cx - 2, yWall, cz + 4, 0, "wood", "#ffffff");
+    add("window", cx + 2, yWall, cz + 4, 0, "wood", "#ffffff");
+
+    // Back wall facing waterfall (window + ashlar stone brick wall)
+    add("window", cx - 2, yWall, cz - 4, 0, "wood", "#ffffff");
+    add("wall", cx + 2, yWall, cz - 4, 0, "brick", "#f0e8da");
+
+    // Side walls
+    add("window", cx - 4, yWall, cz - 2, Math.PI / 2, "wood", "#ffffff");
+    add("wall", cx - 4, yWall, cz + 2, Math.PI / 2, "brick", "#f0e8da");
+    add("wall", cx + 4, yWall, cz - 2, Math.PI / 2, "brick", "#f0e8da");
+    add("window", cx + 4, yWall, cz + 2, Math.PI / 2, "wood", "#ffffff");
+
+    // Pitched dark-walnut gable roof
+    add("roof", cx - 2, yRoof, cz + 2, 0, "darkwood", "#ffffff");
+    add("roof", cx + 2, yRoof, cz + 2, 0, "darkwood", "#ffffff");
+    add("roof", cx - 2, yRoof, cz - 2, Math.PI, "darkwood", "#ffffff");
+    add("roof", cx + 2, yRoof, cz - 2, Math.PI, "darkwood", "#ffffff");
+
+    // Porch railings, glowing lamp, cozy campfire & furniture
+    add("fence", cx + 4, yWall, cz + 6, Math.PI / 2, "wood", "#c89b6e");
+    add("fence", cx - 4, yWall, cz + 6, Math.PI / 2, "wood", "#c89b6e");
+    add("lamp", cx - 0.1, yWall, cz + 5.2, 0, "metal", "#cfd8e3", true);
+    add("campfire", cx - 6.8, getTerrainHeight(cx - 6.8, cz + 6.5), cz + 6.5, 0, "stone", "#d6d4cf", true);
+    add("table", cx + 2.2, yWall, cz + 6.0, 0, "darkwood", "#ffffff");
+    add("chair", cx + 2.2, yWall, cz + 7.1, Math.PI, "darkwood", "#ffffff");
+    add("crate", cx - 3.0, yWall, cz + 6.8, 0.2, "wood", "#c89b6e");
+
+    this.onStructuresChanged?.(this.getBuildFootprints());
   }
 }
